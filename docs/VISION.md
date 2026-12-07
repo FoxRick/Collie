@@ -25,7 +25,7 @@ Collie should make advanced AI feel:
 - **Controllable:** clear plans when scope is broad, explicit approval for
   consequential actions, and meaningful stop/retry controls.
 - **Private by default:** local state, minimal data collection, OS-protected
-  secrets, and no mandatory Collie account.
+  secrets, and account sign-in for identity.
 - **Truthful:** availability, connection state, model support, and release
   claims come from verification rather than catalogue flags or marketing hope.
 
@@ -56,8 +56,8 @@ make the normal path intimidating.
 ## Alpha boundaries
 
 - Windows x64 is the initial supported platform.
-- Users connect a supported model provider; Collie does not require its own
-  application account.
+- Users sign in to a free Collie account, then connect a supported model
+  provider if needed. Installers are public.
 - Connected services are enabled only after authentication, discovery, and a
   live health check. Routes that have not yet passed the packaged-app
   acceptance pass are labeled alpha with their verification status visible in

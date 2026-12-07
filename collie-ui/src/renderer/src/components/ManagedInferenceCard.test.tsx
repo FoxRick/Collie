@@ -8,7 +8,7 @@ let host: HTMLDivElement
 const status={configured:true,available:true,signedIn:true,remaining:10,limit:20,resetsAt:null,message:'Included AI'}
 async function render(value= status) {
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true})
-  const api={inferenceStatus:vi.fn(async()=>value),useInference:vi.fn(async()=>({configured:true})),startSignIn:vi.fn()}
+  const api={inferenceStatus:vi.fn(async()=>value),useInference:vi.fn(async()=>({configured:true}))}
   Object.defineProperty(window,'account',{value:api,configurable:true})
   host=document.createElement('div')
   document.body.append(host)
@@ -21,7 +21,6 @@ afterEach(async()=>{await act(async()=>root.unmount());host.remove()})
 it('does not render a dead card in builds without Collie AI endpoint',async()=>{
   const {api}=await render({...status,configured:false,available:false,signedIn:false})
   expect(host.querySelector('button')).toBeNull()
-  expect(api.startSignIn).not.toHaveBeenCalled()
   expect(api.useInference).not.toHaveBeenCalled()
 })
 it('shows the included allowance and activates the managed route when signed in',async()=>{
@@ -30,14 +29,12 @@ it('shows the included allowance and activates the managed route when signed in'
   await act(async()=>host.querySelector('button')!.click())
   expect(api.useInference).toHaveBeenCalledOnce()
   expect(activated).toHaveBeenCalledOnce()
-  expect(api.startSignIn).not.toHaveBeenCalled()
 })
-it('signing in does not silently switch the active provider',async()=>{
-  const {api}=await render({...status,signedIn:false,available:true})
+it('cannot activate included AI when account status is unavailable',async()=>{
+  const {api}=await render({...status,signedIn:false})
   const button=host.querySelector('button')!
-  expect(button.textContent).toContain('Sign in to Collie')
+  expect(button.disabled).toBe(true)
   await act(async()=>button.click())
-  expect(api.startSignIn).toHaveBeenCalledOnce()
   expect(api.useInference).not.toHaveBeenCalled()
 })
 it('exhausted allowances cannot activate a fallback',async()=>{

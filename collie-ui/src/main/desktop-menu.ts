@@ -48,6 +48,11 @@ export class DesktopActionQueue {
     else this.pending = action
   }
 
+  reset(): void {
+    this.ready = false
+    this.pending = null
+  }
+
   setReady(ready: boolean): void {
     this.ready = ready
     if (ready && this.pending) {

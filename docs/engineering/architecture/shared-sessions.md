@@ -3,7 +3,7 @@
 **Status:** implemented behind disabled release flags; two-computer and Slack pilot gates remain open.
 
 The [implementation plan](../../product/features/shared-sessions-implementation-plan.md)
-defines the acceptance contract. The desktop remains usable without an account.
+defines the acceptance contract. The [account system specification](account-system-spec.md) describes desktop sign-in.
 Opting into a shared session publishes selected content to a managed coordination
 service; this is separate from personal cloud snapshot backup.
 

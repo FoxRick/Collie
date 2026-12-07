@@ -13,6 +13,7 @@ import {
 } from './core-supervision'
 import { resolveCorePort } from './core-port'
 import { terminateProcessTree } from './process-tree'
+import { canUseRuntime } from './runtime-access'
 
 const IPC_PORT = Number(process.env.COLLIE_IPC_PORT || 3818)
 
@@ -24,6 +25,7 @@ export const ipcToken = randomBytes(32).toString('hex')
 /** Separate capability for account/device binding; never exposed to the renderer. */
 export const collaborationIdentityBindToken = randomBytes(32).toString('hex')
 
+let spawnGeneration = 0
 let child: ChildProcess | null = null
 let state: 'stopped' | 'starting' | 'running' | 'failed' = 'stopped'
 let lastError = ''
@@ -89,6 +91,8 @@ export function coreRoot(isDev: boolean): string {
 }
 
 export async function spawnCore(isDev: boolean): Promise<void> {
+  if (!canUseRuntime() || child) return
+  const generation = ++spawnGeneration
   const python = findPython(isDev)
   if (!python) {
     state = 'failed'
@@ -124,11 +128,9 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   // A leftover process — usually a core from a session that crashed — can still
   // own the configured port. Ask for a free one rather than failing every
   // respawn against the same collision until the restart budget is spent.
-  try {
-    activePort = await resolveCorePort(IPC_PORT)
-  } catch {
-    activePort = IPC_PORT
-  }
+  const port = await resolveCorePort(IPC_PORT).catch(() => IPC_PORT)
+  if (!canUseRuntime() || generation !== spawnGeneration) return
+  activePort = port
   if (activePort !== IPC_PORT) {
     console.warn(`[core] port ${IPC_PORT} is unavailable; starting the core on ${activePort}`)
   }
@@ -260,7 +262,9 @@ export async function spawnCore(isDev: boolean): Promise<void> {
 export async function stopCore(): Promise<void> {
   // Set the state first: the exit handler treats a 'stopped' core as an
   // intentional shutdown and will not spend the restart budget or respawn.
+  spawnGeneration += 1
   state = 'stopped'
+  readyPort = null
   if (respawnTimer) {
     clearTimeout(respawnTimer)
     respawnTimer = null

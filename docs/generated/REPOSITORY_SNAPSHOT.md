@@ -13,7 +13,7 @@
 
 - Core Python files: **603**
 - Core Python test files: **266**
-- Desktop TypeScript/TSX files: **232**
+- Desktop TypeScript/TSX files: **233**
 - Desktop test files: **90**
 - Active Markdown docs: **52**
 - Archived Markdown docs: **0**

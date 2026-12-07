@@ -12,6 +12,7 @@ const bridge = vi.hoisted(() => {
     client: {
       applyEndpoint: vi.fn(),
       connect: vi.fn(),
+      disconnect: vi.fn(),
       connected: true,
       getStatus: vi.fn(),
       configure: vi.fn(),
@@ -29,7 +30,8 @@ const bridge = vi.hoisted(() => {
       authStatus: async () => ({ signed_in: false }),
       chat: vi.fn()
     },
-    getAccount: vi.fn(),
+    desktopAccess: vi.fn(),
+    accessListeners: new Set<(allowed: boolean) => void>(),
     startSignIn: vi.fn(),
     secretCount: vi.fn()
   }
@@ -52,9 +54,16 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
   bridge.client.getStatus.mockResolvedValue({ configured: false })
-  bridge.getAccount.mockResolvedValue({ signedIn: false })
+  bridge.desktopAccess.mockResolvedValue(false)
   bridge.secretCount.mockResolvedValue(0)
-  vi.stubGlobal('account', { getState: bridge.getAccount, startSignIn: bridge.startSignIn })
+  vi.stubGlobal('account', {
+    desktopAccess: bridge.desktopAccess,
+    onDesktopAccessChanged: (listener: (allowed: boolean) => void) => {
+      bridge.accessListeners.add(listener)
+      return () => bridge.accessListeners.delete(listener)
+    },
+    startSignIn: bridge.startSignIn
+  })
   vi.stubGlobal('collie', {
     storedSecretCount: bridge.secretCount,
     pickAttachments: vi.fn().mockResolvedValue([{
@@ -96,35 +105,44 @@ async function typeMessage(message: string): Promise<void> {
   })
 }
 
-async function coreReady(): Promise<void> {
+async function publishAccess(allowed: boolean): Promise<void> {
   await act(async () => {
-    for (const listener of bridge.listeners) listener({ type: 'ready', protocol: 1, phrase: '' })
+    for (const listener of bridge.accessListeners) listener(allowed)
   })
 }
 
-describe('desktop guest onboarding', () => {
-  it('opens local chat without credentials and survives core reconnect and relaunch', async () => {
+describe('desktop account onboarding', () => {
+  it('blocks an upgraded guest even when the profile already has a model', async () => {
+    localStorage.setItem('collie.guest-onboarding.v1', 'done')
+    localStorage.setItem('collie.account-onboarding.v1', 'done')
+    sessionStorage.setItem('collie.ui-ux-preview', '1')
+    bridge.client.getStatus.mockResolvedValue({ configured: true })
     await launch()
-    expect(container.textContent).toContain('Make yourself at home')
-    await click('Continue as a guest')
-    expect(container.textContent).toContain('New conversation')
-    expect(container.textContent).toContain('Connect a model to get AI replies.')
-    expect(container.textContent).not.toContain('Welcome to Collie')
-    await coreReady()
-    expect(container.textContent).toContain('New conversation')
-
-    await act(async () => root.unmount())
-    root = createRoot(container)
-    await launch()
-    expect(container.textContent).toContain('New conversation')
-    expect(container.textContent).not.toContain('Make yourself at home')
-    expect(bridge.startSignIn).not.toHaveBeenCalled()
-    expect(bridge.client.configure).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Sign in to Collie')
+    expect(container.textContent).not.toContain('New conversation')
+    expect(bridge.client.getStatus).not.toHaveBeenCalled()
+    expect(bridge.client.connect).not.toHaveBeenCalled()
   })
 
-  it('explains unavailable AI replies and opens model settings only when requested', async () => {
+  it('opens model setup after sign-in and restores the root gate when access ends', async () => {
     await launch()
-    await click('Continue as a guest')
+    await publishAccess(true)
+    expect(container.textContent).toContain('Welcome to Collie')
+    expect(container.textContent).not.toContain('Set up a model later')
+    await publishAccess(false)
+    expect(container.textContent).toContain('Sign in to Collie')
+    expect(container.textContent).not.toContain('Welcome to Collie')
+    expect(bridge.client.disconnect).toHaveBeenCalled()
+  })
+
+  async function openSignedInChatWithoutModel(): Promise<void> {
+    bridge.desktopAccess.mockResolvedValue(true)
+    sessionStorage.setItem('collie.ui-ux-preview', '1')
+    await launch()
+  }
+
+  it('explains unavailable AI replies and opens model settings only when requested', async () => {
+    await openSignedInChatWithoutModel()
     await typeMessage('Hello')
     await click('Send message')
     expect(bridge.client.chat).not.toHaveBeenCalled()
@@ -139,12 +157,11 @@ describe('desktop guest onboarding', () => {
     await click('Open model settings')
     expect(container.querySelector('h1')?.textContent).toContain('Settings')
     expect(container.querySelector('h2')?.textContent).toBe('Models & API keys')
-    expect(container.textContent).not.toContain('Make yourself at home')
+    expect(container.textContent).not.toContain('Sign in to Collie')
   })
 
-  it('keeps an unsent guest message and attachment through the model settings round trip', async () => {
-    await launch()
-    await click('Continue as a guest')
+  it('keeps an unsent message and attachment through the model settings round trip', async () => {
+    await openSignedInChatWithoutModel()
     await typeMessage('Keep this first message')
     await click('Attach files')
     expect(container.textContent).toContain('sample.txt')
@@ -164,22 +181,14 @@ describe('desktop guest onboarding', () => {
     expect(container.textContent).not.toContain('sample.txt')
   })
 
-  it('lets people resume model setup without an account or leave it for later', async () => {
-    localStorage.setItem('collie.account-onboarding.v1', 'done')
-    await launch()
-    expect(container.textContent).toContain('Welcome to Collie')
-    expect(bridge.getAccount).not.toHaveBeenCalled()
-    await click('Set up a model later')
-    expect(container.textContent).toContain('New conversation')
-  })
-
   it('opens existing configured profiles directly', async () => {
     bridge.client.getStatus.mockResolvedValue({ configured: true, model: 'existing-model' })
     bridge.secretCount.mockResolvedValue(1)
+    bridge.desktopAccess.mockResolvedValue(true)
     await launch()
     expect(container.textContent).toContain('New conversation')
     expect(container.textContent).not.toContain('Connect a model to get AI replies.')
-    expect(container.textContent).not.toContain('Make yourself at home')
+    expect(container.textContent).not.toContain('Sign in to Collie')
     expect(bridge.startSignIn).not.toHaveBeenCalled()
     expect(bridge.client.setMessenger).toHaveBeenCalledWith('', {})
   })
