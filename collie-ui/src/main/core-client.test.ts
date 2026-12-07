@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./python', () => ({
   coreState: vi.fn(() => ({ state: 'running', port: 3818, token: '', error: '' })),
@@ -10,7 +10,8 @@ vi.mock('./secrets', () => ({
   loadSecrets: (...args: unknown[]) => loadSecretsMock(...args)
 }))
 
-import { coreSend, pushStoredSecretsToCore } from './core-client'
+import { setRuntimeAccess } from './runtime-access'
+import { commandWithCore, coreSend, pushStoredSecretsToCore } from './core-client'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -56,8 +57,20 @@ class FakeWebSocket {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  setRuntimeAccess(Date.now() + 60_000)
   FakeWebSocket.instances = []
   ;(globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket
+})
+
+afterEach(() => setRuntimeAccess(0))
+
+it('blocks both renderer and privileged commands after access expires', async () => {
+  setRuntimeAccess(Date.now())
+  await expect(coreSend({ type: 'get_status', id: 'locked' })).rejects.toThrow('Sign in')
+  await expect(commandWithCore('get_settings', {})).rejects.toThrow('Sign in')
+  loadSecretsMock.mockReturnValue({ openai: 'example-key' })
+  await pushStoredSecretsToCore()
+  expect(FakeWebSocket.instances).toHaveLength(0)
 })
 
 describe('pushStoredSecretsToCore', () => {

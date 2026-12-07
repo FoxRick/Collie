@@ -5,54 +5,32 @@
 
 ## Product position
 
-Collie is a free, local-first Windows desktop application. Users download the
-installer, connect an intelligence provider they already use, and optionally
-connect their own services. Collie does not require a separate Collie account
-to use the application.
+Collie is a free, local-first desktop application. The public website offers
+two entry points: download the installer or create a free Collie account.
 
-Collie must make three different kinds of account clear:
-
-- **Collie account:** not required.
+- **Collie account:** a verified email and valid session are required to use
+  the official desktop app.
 - **Model-provider account:** required only for the provider the user connects.
 - **Connected-service account:** required only for a service such as Gmail,
   Outlook, or Telegram.
 
-The marketing site may maintain a mailing list for early access, release
-announcements, feedback, and support. This is a contact and consent record,
-not an application identity system. Collect the minimum useful information:
-email, optional use case, clear consent, and a one-click unsubscribe route.
-
 ## Desktop account welcome
 
-Before model-provider setup on a new installation, offer **Sign in or create
-an account** using the same browser flow as Settings → Account, alongside
-**Continue as a guest**. An existing signed-in session skips this step.
-Guests go directly to the local app without setting up a model. Collie
-remembers this choice on the desktop, including after a restart. Chat
-explains that AI replies require a connected model and links to Settings →
-Models. Users can also connect a model during setup without a Collie
-account, or leave model setup for later. If local preferences cannot be
-saved, continuing still works for the current session.
+Open Collie, choose **Sign in or create an account**, and follow the email
+link in the browser on the same computer. Then return to Collie and connect a
+model if needed. A verified saved session skips the browser step. The same
+sign-in requirement applies to updates from versions with guest access.
 
-Account failures never block guest setup. Users with an already configured
-model, and users replaying model onboarding from Settings, go directly to
-their existing flow. Guests can sign in later in Settings → Account without
-replacing local data. Signing in does not enable cloud backup or restore a
-snapshot; those remain explicit choices in Settings.
+Chats, settings, and model connections use the existing local profile after
+sign-in. Optional backup still uses the controls in Settings.
 
-The [account system specification](../../engineering/architecture/account-system-spec.md)
-supersedes the earlier email-only website identity decision above. A Collie
-account remains separate from model-provider credentials.
+See the [account system specification](../../engineering/architecture/account-system-spec.md)
+for session verification, renewal, and sign-out.
 
 ## Distribution
 
-- The public website is the friendly entry point and should lead with a
-  **Download for Windows** call to action once the release is public.
-- GitHub Releases are the canonical location for versioned installers,
-  checksums, release notes, and source code.
-- During the invited alpha, the website mailing list is the tester queue. Send
-  approved testers an onboarding email and download link; do not make them
-  create a Collie login.
+- The public website offers a download and a link to create an account.
+- GitHub Releases hosts public installers and checksums.
 
 ## Model-provider decisions
 

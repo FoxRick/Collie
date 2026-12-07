@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChevronDown, ChevronUp, Key, Search, ShieldCheck, Sparkles } from 'lucide-react'
 import { collieClient, type CatalogueProvider } from '../lib/ipc'
 import {
@@ -17,7 +17,7 @@ const OLLAMA_BASE_URL = 'http://localhost:11434/v1'
 interface Props {
   onDone: () => void
   onCancel?: () => void
-  onSkip?: () => void
+  accountAction?: ReactNode
 }
 
 export const configureWelcomeApiKey = configureApiKeyProvider
@@ -64,7 +64,7 @@ function secureStorageFix(platform: string | null | undefined): string {
   }
 }
 
-export default function WelcomeScreen({ onDone, onCancel, onSkip }: Props): React.JSX.Element {
+export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props): React.JSX.Element {
   const [busyOAuth, setBusyOAuth] = useState<'chatgpt' | null>(null)
   const [busyKey, setBusyKey] = useState(false)
   const [error, setError] = useState('')
@@ -427,11 +427,7 @@ export default function WelcomeScreen({ onDone, onCancel, onSkip }: Props): Reac
           </p>
         </div>
 
-        {onSkip && (
-          <button type="button" className="self-center px-2 py-1 text-sm underline" onClick={onSkip}>
-            Set up a model later
-          </button>
-        )}
+        {accountAction}
         <ManagedInferenceCard onActivated={onDone} />
         <button
           onClick={() => void signInOAuth('chatgpt')}

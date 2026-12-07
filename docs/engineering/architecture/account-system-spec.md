@@ -14,7 +14,7 @@
 **Goals**
 - Sign in on the website with **email+password** and **magic link** (both, one identity).
 - Account tab on the website: download Collie, change email, set password, enable 2FA (TOTP), delete account, see early-access status.
-- App sign-in via the system browser, "and get back to the app" (Codex/Claude pattern) — **no stack change**, Electron stays.
+- Require verified app sign-in via the system browser before starting the local runtime.
 - Transactional emails via **Resend** (hello@heycollie.com domain, already live with MX).
 - Download stays **open (not gated)** but **bot-safe** so bots can't burn bandwidth/limits.
 
@@ -31,7 +31,7 @@
 | Website | Cloudflare Worker `collie-website` (vinext), maintained in a separate repository |
 | Waitlist | `POST /api/early-access` → Supabase table `early_access` (email UNIQUE, source, created_at), per-IP rate-limit via KV (`early-access:<ip>`) |
 | Supabase | Already connected (anon key in Worker env) |
-| App | Electron desktop + Python `collie-core`, local SQLite settings, no auth, no network identity |
+| App | Electron desktop + Python `collie-core`, local SQLite settings, and account verification in Electron main |
 | Emails | **None sent today** — the waitlist API only inserts a row |
 
 ## 3. Auth model
@@ -93,8 +93,17 @@ Sign-in page (on `/account` when logged out): two tabs — **Email + password** 
 2. Electron opens `https://heycollie.com/account/desktop` in the system browser with the challenge and state in the fragment. The verifier stays in Electron.
 3. The website requests a Supabase email link for the address entered. This supports existing accounts and email signup. The redirect is the fixed loopback callback with the attempt's state.
 4. The user opens the email link on the same computer. Supabase verifies the link and appends a code to the callback. Electron checks the state and exchanges the code with its verifier.
-5. Electron saves the session with `safeStorage` before showing success. Settings shows the account email and sign-out action.
-6. If no callback arrives within five minutes, the app closes the listener and asks the user to try again.
+5. Electron verifies the session and confirmed email with Supabase Auth and
+   saves the session using OS-backed secure storage before showing success.
+6. Cancelling or waiting five minutes closes the listener. The next attempt
+   opens a new browser handoff.
+
+At launch, Electron verifies the saved session or shows sign-in at the app
+root. While signed in, Electron uses the verified access token until its
+expiry and attempts to refresh it in advance. Sign-out or expiry without a
+successful refresh closes the core connection, stops the runtime, and returns
+the app to sign-in. Session tokens are held in Electron main. Local chats,
+settings, and provider credentials continue to use the existing profile.
 
 The desktop flow requires an email template that preserves Supabase's PKCE confirmation link and a Supabase redirect configuration that accepts the fixed loopback URL with its state query. Release the website route before publishing a desktop build that opens it.
 

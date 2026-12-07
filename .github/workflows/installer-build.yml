@@ -57,6 +57,10 @@ jobs:
 
       - name: Build renderer and main process
         working-directory: collie-ui
+        # Public account client configuration also used by release.yml.
+        env:
+          COLLIE_SUPABASE_URL: https://uavxtllbzwygytbkrpwd.supabase.co
+          COLLIE_SUPABASE_ANON_KEY: sb_publishable_S9I3uB67XI93xhJ3OKM6Rw_Ejyc6aci
         run: npm run build
 
       - name: Create core virtual environment (staging source for the bundle)

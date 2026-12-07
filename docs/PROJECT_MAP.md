@@ -118,6 +118,7 @@ text-only scope and provider-retention caveat.
 
 - `src/main/` owns Electron lifecycle, Python-core supervision, protected
   secret storage, tray and window behavior, and privileged IPC handlers.
+  A verified Collie desktop session gates core startup, restarts, and commands.
 - `src/preload/` exposes the narrow renderer bridge.
 - The composer portrait is a fixed painted head with local facial-expression
   atlases and one Canvas 2D renderer. It has no pointer tracking or exposed

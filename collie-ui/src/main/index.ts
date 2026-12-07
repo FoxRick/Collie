@@ -1,5 +1,5 @@
 import { browserFileAction } from './browser-files'
-import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, session } from 'electron'
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, powerMonitor, session } from 'electron'
 import { randomUUID } from 'crypto'
 import { desktopMenu, DesktopActionQueue } from './desktop-menu'
 import { createTrayImage, shouldHideOnClose, shouldQuitWithoutWindows } from './tray-platform'
@@ -31,13 +31,17 @@ import {
 import {
   coreSend,
   commandWithCore,
+  connectCoreBroker,
   onCoreEvent,
   pushStoredSecretsToCore,
   stopCoreBroker,
   type CoreCommandFrame
 } from './core-client'
 import { startKeychainServer, stopKeychainServer } from './keychain-server'
-import { getAccountState, signOut, startAccountSignIn } from './account-auth'
+import {
+  getAccountState, signOut, startAccountSignIn, verifyStoredAccount, type VerifiedAccount
+} from './account-auth'
+import { canUseRuntime, requireRuntimeAccess, setRuntimeAccess } from './runtime-access'
 import { managedStatus } from './managed-inference'
 import {
   beginSlackSenderLink, bootstrapCollaboration, changeSharedMessage, clearCollaborationIdentity, collaborationBackend, exportSharedArchive, importSharedArchive,
@@ -183,7 +187,7 @@ function refreshTrayMenu(): void {
     showMainWindow,
     (action) => {
       showMainWindow()
-      desktopActions.dispatch(action)
+      if (canUseRuntime()) desktopActions.dispatch(action)
       // Linux status-notifier hosts need the menu reapplied even when a click
       // restored the same checked state and the renderer's selection is unchanged.
       if (process.platform === 'linux') refreshTrayMenu()
@@ -391,6 +395,111 @@ function createTray(): void {
   if (process.platform !== 'darwin') tray.on('click', showMainWindow)
 }
 
+const REFRESH_BEFORE_MS = 30_000
+let verificationTimer: ReturnType<typeof setTimeout> | null = null
+let expiryTimer: ReturnType<typeof setTimeout> | null = null
+let runtimeGeneration = 0
+let stopRuntime: Promise<unknown> = Promise.resolve()
+let desktopVerification: Promise<boolean> | null = null
+let browserSignIn: AbortController | null = null
+let signingOut = false
+let bootEvaluated = false
+
+function publishDesktopAccess(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('account:desktop-access-changed', canUseRuntime())
+  }
+}
+
+function clearAccountTimers(): void {
+  if (verificationTimer) clearTimeout(verificationTimer)
+  if (expiryTimer) clearTimeout(expiryTimer)
+  verificationTimer = expiryTimer = null
+}
+
+function lockDesktop(): void {
+  runtimeGeneration += 1
+  clearAccountTimers()
+  setRuntimeAccess(0)
+  publishDesktopAccess()
+  desktopActions.reset()
+  activeWork.update({ chats: 0, approvals: 0, routines: 0, externalActions: 0 })
+  desktopMenuState = { conversations: [], activeId: null }
+  refreshTrayMenu()
+  stopCollaborationReconciliation()
+  stopCoreBroker()
+  stopRuntime = Promise.allSettled([
+    stopRuntime,
+    stopCore(),
+    stopPet(),
+    clearCollaborationIdentity()
+  ])
+}
+
+async function startDesktopRuntime(generation: number): Promise<void> {
+  if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
+  await spawnCore(isDev)
+  if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
+  if (petEnabled()) spawnPet(isDev)
+  if (!bootEvaluated) {
+    const bootRecord = readUpdateBootRecord(bootRecordPath)
+    const requireProbation = bootRecord?.pendingVersion === app.getVersion()
+    const coreHealthy = (await waitForCoreSettle(requireProbation, generation)) === 'running'
+    if (generation !== runtimeGeneration || !canUseRuntime() || quitting) return
+    bootEvaluated = true
+    updates.evaluateBoot(coreHealthy)
+  }
+}
+
+async function allowDesktop(account: VerifiedAccount): Promise<void> {
+  const generation = runtimeGeneration
+  await stopRuntime
+  if (quitting || signingOut || generation !== runtimeGeneration || account.expiresAt <= Date.now()) return
+  const wasAllowed = canUseRuntime()
+  clearAccountTimers()
+  setRuntimeAccess(account.expiresAt)
+  const remaining = account.expiresAt - Date.now()
+  expiryTimer = setTimeout(lockDesktop, remaining)
+  // When an early refresh fails, the old verified token can live to expiry.
+  const refreshDelay = Math.max(5_000, remaining - REFRESH_BEFORE_MS)
+  if (refreshDelay < remaining) {
+    verificationTimer = setTimeout(() => void checkDesktopAccess(true), refreshDelay)
+  }
+  if (!wasAllowed) {
+    publishDesktopAccess()
+    void startDesktopRuntime(generation).catch(() => console.error('Collie runtime failed to start.'))
+  }
+}
+
+function checkDesktopAccess(renew = false): Promise<boolean> {
+  if (signingOut || browserSignIn || quitting) return Promise.resolve(false)
+  if (expiryTimer && !canUseRuntime()) lockDesktop()
+  if (!renew && canUseRuntime()) return Promise.resolve(true)
+  if (desktopVerification) return desktopVerification
+  const generation = runtimeGeneration
+  desktopVerification = verifyStoredAccount(renew ? REFRESH_BEFORE_MS : 0).then(async (account) => {
+    if (generation !== runtimeGeneration || signingOut || browserSignIn || quitting) return false
+    if (account) await allowDesktop(account)
+    else if (canUseRuntime()) lockDesktop()
+    return canUseRuntime()
+  }).finally(() => { desktopVerification = null })
+  return desktopVerification
+}
+
+const SIGNED_OUT_CHANNELS = new Set([
+  'account:desktop-access',
+  'account:start-sign-in',
+  'account:cancel-sign-in',
+  'account:sign-out',
+  'collie:core-state',
+  'collie:show-window',
+  'collie:update-status',
+  'collie:check-for-update',
+  'collie:download-update',
+  'collie:restart-and-install-update',
+  'collie:dismiss-update-failure'
+])
+
 function registerIpc(): void {
   // Only the app's own top-level frame at the exact renderer URL may call IPC.
   const validSender = (event: Electron.IpcMainInvokeEvent): boolean => {
@@ -404,7 +513,10 @@ function registerIpc(): void {
     channel: string,
     handler: (...args: T) => unknown | Promise<unknown>
   ): void => {
-    ipcMain.handle(channel, guardIpcHandler(validSender, handler))
+    ipcMain.handle(channel, guardIpcHandler(validSender, (...args: T) => {
+      if (!SIGNED_OUT_CHANNELS.has(channel)) requireRuntimeAccess()
+      return handler(...args)
+    }))
   }
   const textArg = (value: unknown, label: string, max = 500): string => {
     if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`Invalid ${label}.`)
@@ -478,7 +590,22 @@ function registerIpc(): void {
     const preview = await previewConnectorImport(await readFileAsync(path, 'utf8'))
     return { file_name: basename(path), ...preview }
   })
-  handle('account:start-sign-in', () => startAccountSignIn())
+  handle('account:desktop-access', () => checkDesktopAccess())
+  handle('account:start-sign-in', async () => {
+    if (expiryTimer && !canUseRuntime()) lockDesktop()
+    if (canUseRuntime()) return getAccountState()
+    if (browserSignIn || signingOut) throw new Error('A sign-in change is already in progress.')
+    const controller = new AbortController()
+    browserSignIn = controller
+    try {
+      const account = await startAccountSignIn({ signal: controller.signal })
+      await allowDesktop(account)
+      return { signedIn: canUseRuntime(), email: account.email, expiresAt: account.expiresAt, access: 'unknown' }
+    } finally {
+      browserSignIn = null
+    }
+  })
+  handle('account:cancel-sign-in', () => browserSignIn?.abort())
   handle('collie:submit-feedback', (submission: unknown) => submitFeedback(submission))
   handle('account:get-state', () => getAccountState())
   handle('account:inference-status', () => managedStatus())
@@ -488,8 +615,15 @@ function registerIpc(): void {
     return commandWithCore('activate_managed_provider', {})
   })
   handle('account:sign-out', async () => {
-    await clearCollaborationIdentity()
-    return signOut()
+    if (signingOut) throw new Error('Sign-out is already in progress.')
+    signingOut = true
+    browserSignIn?.abort()
+    lockDesktop()
+    try {
+      return await signOut()
+    } finally {
+      signingOut = false
+    }
   })
   // Account cloud sync (account-cloud-sync.md): per-device snapshots,
   // opt-in. Payloads never include secrets; RLS scopes every REST call.
@@ -703,11 +837,15 @@ function clampActiveWork(snapshot: ActiveWorkSnapshot): ActiveWorkSnapshot {
  * normal first boot there is no probation and the first `running` sample
  * resolves immediately so startup is not delayed.
  */
-async function waitForCoreSettle(requireProbation: boolean): Promise<'running' | 'failed'> {
+async function waitForCoreSettle(requireProbation: boolean, generation: number): Promise<'running' | 'failed'> {
   const config = DEFAULT_CORE_SETTLE_CONFIG
   return new Promise((resolve) => {
     let machine = createCoreSettleMachine(Date.now(), requireProbation)
     const poll = (): void => {
+      if (generation !== runtimeGeneration || quitting) {
+        resolve('failed')
+        return
+      }
       machine = sampleCoreSettle(
         machine,
         coreState().state as CoreSettleState,
@@ -736,7 +874,7 @@ function isActiveWorkSnapshot(value: unknown): value is ActiveWorkSnapshot {
 }
 
 async function readProductMetrics(): Promise<unknown> {
-  if (coreState().state !== 'running') return null
+  if (!canUseRuntime() || coreState().state !== 'running') return null
   return commandWithCore('get_product_metrics', {})
 }
 
@@ -751,6 +889,8 @@ app.whenReady().then(async () => {
     // Match the installer shortcut identity for Windows taskbar grouping.
     app.setAppUserModelId('com.collie.app')
   }
+  await startKeychainServer()
+  if (quitting) return
   registerIpc()
   createWindow()
   app.on('activate', showMainWindow)
@@ -759,7 +899,7 @@ app.whenReady().then(async () => {
   // renderer no longer opens a socket to the core, so this is the only
   // path by which it learns about core activity.
   onCoreEvent((event) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (canUseRuntime() && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('collie:core-event', event)
     }
   })
@@ -769,30 +909,19 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send('collie:update-status-changed', status)
     }
   })
-  // Stand up the OS keychain bridge BEFORE spawning the core so python.ts can
-  // hand the bridge address to the core via env (see spawnCore). When no real
-  // keyring backend is available the server does not start and the connector
-  // catalog honestly gates its routes to coming-soon.
-  await startKeychainServer()
-  // Push stored secrets to the core over the main process's own connection
-  // (the renderer never sees decrypted values).
   onCoreReady(() => {
-    // Retry persisted counters after startup, including short previous launches.
+    if (!canUseRuntime()) return
+    connectCoreBroker()
     flushMetrics(readProductMetrics)
     void pushStoredSecretsToCore()
     startCollaborationReconciliation()
   })
-  await spawnCore(isDev)
-  // If this boot was an update, verify the new version came up healthy
-  // before letting the update ledger treat it as last-known-good. Probation
-  // (sustained running, not just a ready message) applies only when a
-  // pending update record matches the version that just started.
-  const bootRecord = readUpdateBootRecord(bootRecordPath)
-  const requireProbation = bootRecord?.pendingVersion === app.getVersion()
-  const coreHealthy = (await waitForCoreSettle(requireProbation)) === 'running'
-  updates.evaluateBoot(coreHealthy)
-  if (petEnabled()) spawnPet(isDev)
-  // Let the window and local core settle before contacting the release channel.
+  powerMonitor.on('resume', () => {
+    // The host clock can advance past expiry while Electron is suspended.
+    if (expiryTimer && !canUseRuntime()) lockDesktop()
+  })
+  void checkDesktopAccess()
+  // Check for updates even while desktop sign-in is pending.
   // A pending failed-update notice keeps the stage: the user drives the next check.
   updateCheckTimer = setTimeout(() => {
     updateCheckTimer = null
@@ -805,6 +934,9 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   quitting = true
+  browserSignIn?.abort()
+  clearAccountTimers()
+  setRuntimeAccess(0)
   tray?.destroy()
   tray = null
   // A pending reload must not fire after the app has started quitting.
@@ -827,7 +959,7 @@ app.on('will-quit', (event) => {
   stopHeartbeat()
   stopCoreBroker()
   stopKeychainServer()
-  void Promise.allSettled([stopCore(), stopPet()]).then(() => {
+  void Promise.allSettled([stopRuntime, stopCore(), stopPet()]).then(() => {
     childrenStopped = true
     clearShutdownBackstop()
     app.quit()

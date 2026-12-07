@@ -29,6 +29,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'http'
 import { randomBytes } from 'crypto'
 import { secureStorageAvailable } from './secrets'
 import { forwardManagedInference } from './managed-inference'
+import { canUseRuntime } from './runtime-access'
 
 export interface KeychainAddress {
   port: number
@@ -67,7 +68,7 @@ export async function startKeychainServer(): Promise<KeychainAddress | null> {
       writeJson(res, 404, { error: 'not found' })
       return
     }
-    if (req.headers.authorization !== `Bearer ${token}`) {
+    if (!canUseRuntime() || req.headers.authorization !== `Bearer ${token}`) {
       writeJson(res, 401, { error: 'unauthorized' })
       return
     }

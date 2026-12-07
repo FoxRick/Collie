@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { safeStorage } from 'electron'
 
 const testState = vi.hoisted(() => ({ userData: '' }))
@@ -33,6 +33,7 @@ import {
   startKeychainServer,
   stopKeychainServer
 } from './keychain-server'
+import { setRuntimeAccess } from './runtime-access'
 import { resetSecureStorageCache, secureStorageAvailable } from './secrets'
 
 function call(
@@ -54,7 +55,10 @@ function call(
   }))
 }
 
+beforeEach(() => setRuntimeAccess(Date.now() + 60_000))
+
 afterEach(() => {
+  setRuntimeAccess(0)
   stopKeychainServer()
   resetSecureStorageCache()
 })

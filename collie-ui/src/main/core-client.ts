@@ -24,6 +24,7 @@
  */
 import { coreState, ipcToken } from './python'
 import { loadSecrets } from './secrets'
+import { canUseRuntime, requireRuntimeAccess } from './runtime-access'
 
 const CONNECT_TIMEOUT_MS = 5000
 const COMMAND_TIMEOUT_MS = 10_000
@@ -37,6 +38,7 @@ const CONNECTION_INTERRUPTED_MESSAGE =
   "Collie lost the connection before confirming that action. Check its result before trying again."
 
 let pushInFlight = false
+const commandSockets = new Set<WebSocket>()
 
 /** A core-pushed event frame (any CollieEvent type, loosely typed here). */
 export type CoreEvent = Record<string, unknown>
@@ -44,10 +46,19 @@ export type CoreEvent = Record<string, unknown>
 export type CoreCommandFrame = { type: string; id: string; [key: string]: unknown }
 
 function openCoreSocket(timeoutMs = CONNECT_TIMEOUT_MS): Promise<WebSocket> {
+  requireRuntimeAccess()
   return new Promise((resolve, reject) => {
     const { port } = coreState()
     let settled = false
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, [`collie-${ipcToken}`])
+    commandSockets.add(ws)
+    ws.onclose = () => {
+      commandSockets.delete(ws)
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error('Core connection closed'))
+    }
     const timer = setTimeout(() => {
       if (settled) return
       settled = true
@@ -68,6 +79,7 @@ function openCoreSocket(timeoutMs = CONNECT_TIMEOUT_MS): Promise<WebSocket> {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      commandSockets.delete(ws)
       reject(new Error('Could not connect to the core'))
     }
   })
@@ -78,6 +90,7 @@ function command(
   type: string,
   payload: Record<string, unknown>
 ): Promise<unknown> {
+  requireRuntimeAccess()
   return new Promise((resolve, reject) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     let settled = false
@@ -93,16 +106,26 @@ function command(
       settled = true
       clearTimeout(timer)
       ws.removeEventListener('message', onMessage)
+      ws.removeEventListener('close', onClose)
       if (frame.type === 'ok') resolve(frame.data)
       else reject(new Error(frame.message ?? frame.detail ?? `${type} failed`))
+    }
+    const onClose = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      ws.removeEventListener('message', onMessage)
+      reject(new Error('Core connection closed'))
     }
     const timer = setTimeout(() => {
       if (settled) return
       settled = true
       ws.removeEventListener('message', onMessage)
+      ws.removeEventListener('close', onClose)
       reject(new Error(`${type} timed out`))
     }, type === 'browser_action' ? 360_000 : COMMAND_TIMEOUT_MS)
     ws.addEventListener('message', onMessage)
+    ws.addEventListener('close', onClose, { once: true })
     ws.send(JSON.stringify({ type, id, ...payload }))
   })
 }
@@ -114,7 +137,7 @@ function command(
  * "re-enter keys in Settings" — it must never crash the app on boot.
  */
 export async function pushStoredSecretsToCore(): Promise<void> {
-  if (pushInFlight) return
+  if (pushInFlight || !canUseRuntime()) return
   pushInFlight = true
   let ws: WebSocket | null = null
   try {
@@ -133,7 +156,7 @@ export async function pushStoredSecretsToCore(): Promise<void> {
       }
     }
   } catch (error) {
-    console.error('[core-client] secret push failed', error)
+    if (canUseRuntime()) console.error('[core-client] secret push failed', error)
   } finally {
     if (ws) {
       try {
@@ -179,7 +202,7 @@ export async function commandWithCore(
 class CoreBroker {
   private socket: WebSocket | null = null
   private connecting: Promise<WebSocket> | null = null
-  private closed = false
+  private cancelConnect: (() => void) | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private readonly pending = new Map<
@@ -190,8 +213,6 @@ class CoreBroker {
 
   onEvent(listener: (event: CoreEvent) => void): () => void {
     this.eventListeners.add(listener)
-    // Try to bring the socket up so pushed events flow as soon as possible.
-    this.ensureConnected().catch(() => undefined)
     return () => this.eventListeners.delete(listener)
   }
 
@@ -199,7 +220,12 @@ class CoreBroker {
     for (const listener of this.eventListeners) listener(event)
   }
 
-  private ensureConnected(): Promise<WebSocket> {
+  connect(): void {
+    void this.ensureConnected().catch(() => undefined)
+  }
+
+  private async ensureConnected(): Promise<WebSocket> {
+    requireRuntimeAccess()
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       return Promise.resolve(this.socket)
     }
@@ -209,49 +235,48 @@ class CoreBroker {
     this.connecting = new Promise<WebSocket>((resolve, reject) => {
       let settled = false
       const ws = new WebSocket(`ws://127.0.0.1:${port}`, [`collie-${ipcToken}`])
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        this.connecting = null
-        try {
-          ws.close()
-        } catch {
-          // already closed
-        }
-        reject(new Error('Core connection timed out'))
-      }, CONNECT_TIMEOUT_MS)
-
-      ws.onopen = () => {
+      const fail = (message: string): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         this.connecting = null
+        this.cancelConnect = null
+        ws.close()
+        reject(new Error(message))
+      }
+      const timer = setTimeout(() => fail('Core connection timed out'), CONNECT_TIMEOUT_MS)
+      this.cancelConnect = () => fail('Core connection closed')
+
+      ws.onopen = () => {
+        if (settled) return
+        if (!canUseRuntime()) {
+          fail('Sign in to Collie to use the local runtime.')
+          return
+        }
+        settled = true
+        clearTimeout(timer)
+        this.connecting = null
+        this.cancelConnect = null
         this.socket = ws
         this.reconnectAttempts = 0
         resolve(ws)
         this.emit({ type: 'connection_opened' })
       }
-      ws.onmessage = (event) => this.route(event)
+      ws.onmessage = (event) => {
+        if (this.socket === ws && canUseRuntime()) this.route(event)
+      }
       ws.onclose = () => {
-        if (this.socket === ws) this.socket = null
-        if (this.connecting) return
+        if (this.socket !== ws) {
+          // A failed connection may retry. An old socket cannot reject
+          // commands sent through a replacement socket.
+          if (!this.socket && !this.connecting) this.scheduleReconnect()
+          return
+        }
+        this.socket = null
         this.failPending(new Error(CONNECTION_INTERRUPTED_MESSAGE))
         this.scheduleReconnect()
       }
-      ws.onerror = () => {
-        // Reject the in-flight connect promptly (don't wait for the timeout)
-        // and let onclose drive the reconnect backoff.
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        this.connecting = null
-        try {
-          ws.close()
-        } catch {
-          // already closed
-        }
-        reject(new Error('Could not connect to the core'))
-      }
+      ws.onerror = () => fail('Could not connect to the core')
     })
     return this.connecting
   }
@@ -291,6 +316,7 @@ class CoreBroker {
   /** Send a command frame and resolve with its 'ok'/'error' reply. */
   async send(type: string, id: string, payload: Record<string, unknown>): Promise<unknown> {
     const ws = await this.ensureConnected()
+    requireRuntimeAccess()
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       try {
@@ -309,7 +335,7 @@ class CoreBroker {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.retryTimer) return
+    if (!canUseRuntime() || this.retryTimer) return
     const exponentialDelay = Math.min(
       RECONNECT_MAX_DELAY_MS,
       RECONNECT_BASE_DELAY_MS * 2 ** this.reconnectAttempts
@@ -324,7 +350,8 @@ class CoreBroker {
   }
 
   stop(): void {
-    this.closed = true
+    this.cancelConnect?.()
+    this.reconnectAttempts = 0
     if (this.retryTimer) {
       clearTimeout(this.retryTimer)
       this.retryTimer = null
@@ -373,6 +400,10 @@ export function coreSend(frame: CoreCommandFrame): Promise<unknown> {
 }
 
 /** Subscribe to core-pushed events (returns an unsubscribe). */
+export function connectCoreBroker(): void {
+  coreBroker.connect()
+}
+
 export function onCoreEvent(listener: (event: CoreEvent) => void): () => void {
   return coreBroker.onEvent(listener)
 }
@@ -380,4 +411,6 @@ export function onCoreEvent(listener: (event: CoreEvent) => void): () => void {
 /** Cleanly tear the broker down (app quit / core shutdown). */
 export function stopCoreBroker(): void {
   coreBroker.stop()
+  for (const socket of commandSockets) socket.close()
+  commandSockets.clear()
 }

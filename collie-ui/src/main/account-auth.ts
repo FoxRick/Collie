@@ -42,6 +42,10 @@ const CALLBACK_FAILED_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>Collie sign-in</title></head>' +
   '<body><h1>Sign-in could not be completed</h1>' +
   '<p>Return to Collie and start sign-in again.</p></body></html>'
+const CALLBACK_STALE_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><title>Collie sign-in</title></head>' +
+  '<body><h1>This sign-in link is out of date</h1>' +
+  '<p>Open the latest sign-in email, or return to Collie to start again.</p></body></html>'
 const CALLBACK_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -73,6 +77,7 @@ export interface VerifiedAccount {
   id: string
   email: string | null
   accessToken: string
+  expiresAt: number
 }
 
 /** All fields stored as safeStorage-encrypted base64 blobs (secrets.ts style). */
@@ -171,18 +176,20 @@ function writeAuthFile(file: AuthFile): void {
 }
 
 /** Persist a session, encrypting every field with safeStorage. */
+let storedSessionDisabled = false
+
 export function saveAccountSession(session: StoredSession): boolean {
   if (!session.access_token || !secureStorageAvailable()) return false
-  const encrypt = (value: string): string =>
-    safeStorage.encryptString(value).toString('base64')
-  const file: AuthFile = {
-    access_token: encrypt(session.access_token),
-    refresh_token: encrypt(session.refresh_token),
-    expires_at: encrypt(String(session.expires_at)),
-    email: encrypt(session.email)
-  }
   try {
-    writeAuthFile(file)
+    const encrypt = (value: string): string =>
+      safeStorage.encryptString(value).toString('base64')
+    writeAuthFile({
+      access_token: encrypt(session.access_token),
+      refresh_token: encrypt(session.refresh_token),
+      expires_at: encrypt(String(session.expires_at)),
+      email: encrypt(session.email)
+    })
+    storedSessionDisabled = false
     return true
   } catch {
     return false
@@ -191,7 +198,7 @@ export function saveAccountSession(session: StoredSession): boolean {
 
 /** Read the stored session back, decrypting defensively. */
 export function getStoredSession(): StoredSession | null {
-  if (!secureStorageAvailable()) return null
+  if (storedSessionDisabled || !secureStorageAvailable()) return null
   const file = readAuthFile()
   if (!file) return null
   try {
@@ -210,7 +217,15 @@ export function getStoredSession(): StoredSession | null {
 }
 
 /** Remove the stored session (no-op when nothing is stored). */
+let revision = 0
+let verified: VerifiedAccount | null = null
+let verification: Promise<VerifiedAccount | null> | null = null
+
 export function clearAccountSession(): boolean {
+  storedSessionDisabled = true
+  revision += 1
+  verified = null
+  verification = null
   try {
     rmSync(authFilePath(), { force: true })
     return true
@@ -219,23 +234,15 @@ export function clearAccountSession(): boolean {
   }
 }
 
-/** Derive the user-facing account state from a stored session. */
-function accountStateFromSession(
-  session: StoredSession,
-  access: AccountState['access'] = 'unknown'
-): AccountState {
-  const payload = session.access_token ? decodeJwtPayload(session.access_token) : null
-  const email =
-    typeof payload?.email === 'string' && payload.email ? payload.email : session.email
-  const jwtExp =
-    typeof payload?.exp === 'number' && Number.isFinite(payload.exp)
-      ? payload.exp * 1000
-      : null
-  const expiresAt = session.expires_at > 0 ? session.expires_at : jwtExp
-  if (expiresAt !== null && expiresAt <= Date.now()) {
-    return { signedIn: false, email: email || null, expiresAt, access }
-  }
-  return { signedIn: true, email: email || null, expiresAt, access }
+const SIGNED_OUT: AccountState = {
+  signedIn: false, email: null, expiresAt: null, access: 'unknown'
+}
+
+function sessionExpiry(session: StoredSession): number {
+  const exp = decodeJwtPayload(session.access_token)?.exp
+  const jwtExpiry = typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : 0
+  if (jwtExpiry && session.expires_at) return Math.min(jwtExpiry, session.expires_at)
+  return jwtExpiry || session.expires_at
 }
 
 /**
@@ -270,13 +277,7 @@ export async function fetchAccessStatus(accessToken: string): Promise<AccountSta
   }
 }
 
-/**
- * One silent refresh attempt for an expired session. Supabase access tokens
- * live ~1h; without this the user would be signed out every hour while the
- * refresh token sat unused. Returns the refreshed session (already persisted)
- * or null when there is nothing to refresh or Supabase rejects the token.
- */
-async function refreshExpiredSession(session: StoredSession): Promise<StoredSession | null> {
+async function refreshSession(session: StoredSession): Promise<StoredSession | null> {
   const baseUrl = SUPABASE_URL.replace(/\/+$/, '')
   const anonKey = SUPABASE_ANON_KEY
   if (!baseUrl || !anonKey || !session.refresh_token) return null
@@ -288,6 +289,7 @@ async function refreshExpiredSession(session: StoredSession): Promise<StoredSess
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ refresh_token: session.refresh_token }),
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000)
     })
     if (!response.ok) return null
@@ -305,49 +307,75 @@ async function refreshExpiredSession(session: StoredSession): Promise<StoredSess
           : 0,
       email: typeof data.user?.email === 'string' ? data.user.email : session.email
     }
-    return saveAccountSession(refreshed) ? refreshed : null
+    return refreshed
   } catch {
     return null
   }
 }
 
-/**
- * Current account state for the Settings UI. The JWT payload (email/exp) is
- * decoded client-side for display only; an expired session gets one silent
- * refresh attempt before it reads as signed out. Early-access status is a
- * best-effort lookup — 'unknown' must never block showing signed-in state.
- */
-export async function getAccountState(): Promise<AccountState> {
-  const session = getStoredSession()
-  if (!session) return { signedIn: false, email: null, expiresAt: null, access: 'unknown' }
-  const state = accountStateFromSession(session)
-  if (!state.signedIn) {
-    const refreshed = await refreshExpiredSession(session)
-    if (refreshed) {
-      const fresh = accountStateFromSession(refreshed)
-      return { ...fresh, access: await fetchAccessStatus(refreshed.access_token) }
-    }
-    return state
-  }
-  return { ...state, access: await fetchAccessStatus(session.access_token) }
-}
-
-/** Refresh if needed, then ask Supabase Auth to verify the bearer and return its subject. */
-export async function getVerifiedAccount(): Promise<VerifiedAccount> {
-  const state = await getAccountState()
-  const session = getStoredSession()
-  if (!state.signedIn || !session?.access_token) throw new Error('Sign in to use shared conversations.')
+async function verifySession(session: StoredSession): Promise<VerifiedAccount> {
+  const expiresAt = sessionExpiry(session)
+  if (expiresAt <= Date.now()) throw new Error('Your session expired. Sign in again.')
   const baseUrl = SUPABASE_URL.replace(/\/+$/, '')
-  if (!baseUrl || !SUPABASE_ANON_KEY) throw new Error('Shared conversations are not enabled in this build yet.')
-  const response = await fetch(`${baseUrl}/auth/v1/user`, {
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${session.access_token}` },
+  const response = await fetch(baseUrl + '/auth/v1/user', {
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
+    redirect: 'error',
     signal: AbortSignal.timeout(10_000)
   })
-  const user = await response.json().catch(() => null) as { id?: unknown; email?: unknown } | null
-  if (!response.ok || typeof user?.id !== 'string' || !user.id) {
-    throw new Error('Your sign-in could not be verified. Sign in again and retry.')
+  const user = await response.json().catch(() => null) as {
+    id?: unknown; email?: unknown; email_confirmed_at?: unknown; is_anonymous?: unknown
+  } | null
+  if (!response.ok || typeof user?.id !== 'string' || !user.id ||
+      typeof user.email !== 'string' || !user.email ||
+      typeof user.email_confirmed_at !== 'string' || !user.email_confirmed_at ||
+      user.is_anonymous || expiresAt <= Date.now()) {
+    throw new Error('Collie could not verify your sign-in. Check your email and try again.')
   }
-  return { id: user.id, email: typeof user.email === 'string' ? user.email : null, accessToken: session.access_token }
+  return { id: user.id, email: user.email, accessToken: session.access_token, expiresAt }
+}
+
+/** Share refresh and verification across startup, settings and cloud features. */
+export function verifyStoredAccount(refreshBeforeMs = 0): Promise<VerifiedAccount | null> {
+  if (verification) return verification
+  const stored = getStoredSession()
+  if (!stored || !SUPABASE_URL || !SUPABASE_ANON_KEY) return Promise.resolve(null)
+  const startedAt = revision
+  verification = (async () => {
+    let session = stored
+    if (sessionExpiry(session) <= Date.now() + refreshBeforeMs && session.refresh_token) {
+      const refreshed = await refreshSession(session)
+      if (startedAt !== revision) return null
+      if (refreshed) {
+        if (!saveAccountSession(refreshed)) return null
+        session = refreshed
+      }
+    }
+    if (verified?.accessToken === session.access_token &&
+        verified.expiresAt === sessionExpiry(session) &&
+        verified.expiresAt > Date.now()) return verified
+    const account = await verifySession(session).catch(() => null)
+    if (startedAt !== revision) return null
+    verified = account
+    return account
+  })().finally(() => {
+    if (startedAt === revision) verification = null
+  })
+  return verification
+}
+
+export async function getAccountState(): Promise<AccountState> {
+  const startedAt = revision
+  const account = await verifyStoredAccount()
+  if (!account) return SIGNED_OUT
+  const access = await fetchAccessStatus(account.accessToken)
+  if (startedAt !== revision || account.expiresAt <= Date.now()) return SIGNED_OUT
+  return { signedIn: true, email: account.email, expiresAt: account.expiresAt, access }
+}
+
+export async function getVerifiedAccount(): Promise<VerifiedAccount> {
+  const account = await verifyStoredAccount()
+  if (!account) throw new Error('Sign in to use shared conversations.')
+  return account
 }
 
 /* ------------------------------------------------------------------ *
@@ -362,8 +390,8 @@ function waitForAccountCallback(
   server: Server,
   timeoutMs: number,
   expectedState: string,
-  finishSignIn: (code: string) => Promise<AccountState>
-): Promise<AccountState> {
+  finishSignIn: (code: string) => Promise<VerifiedAccount>
+): Promise<VerifiedAccount> {
   return new Promise((resolve, reject) => {
     let consumed = false
     const timer = setTimeout(() => {
@@ -407,7 +435,7 @@ function waitForAccountCallback(
         return
       }
       if (url.searchParams.get('state') !== expectedState) {
-        res.writeHead(400).end('Bad request')
+        res.writeHead(400, CALLBACK_HEADERS).end(CALLBACK_STALE_HTML)
         return
       }
       if (consumed) {
@@ -460,13 +488,14 @@ function closeServer(server: Server): void {
  * callback port is already in use.
  */
 export async function startAccountSignIn(
-  options: { timeoutMs?: number } = {}
-): Promise<AccountState> {
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<VerifiedAccount> {
   const baseUrl = SUPABASE_URL.replace(/\/+$/, '')
   const anonKey = SUPABASE_ANON_KEY
   if (!baseUrl || !anonKey) {
     throw new Error('Collie account sign-in is not configured for this build yet.')
   }
+  const startedAt = revision
   const timeoutMs = options.timeoutMs ?? SIGN_IN_TIMEOUT_MS
   const { verifier, challenge } = createPkcePair()
   // Per-attempt OAuth `state` nonce (issue #106): binds the callback to THIS
@@ -493,15 +522,19 @@ export async function startAccountSignIn(
   // The fragment keeps the state and challenge out of Worker request logs.
   const browserUrl = new URL('https://heycollie.com/account/desktop')
   browserUrl.hash = new URLSearchParams({ state, code_challenge: challenge }).toString()
+  const cancel = (): void => closeServer(server)
   try {
+    options.signal?.throwIfAborted()
+    options.signal?.addEventListener('abort', cancel, { once: true })
     const [account] = await Promise.all([
       waitForAccountCallback(server, timeoutMs, state, (code) =>
-        exchangeAccountCode(baseUrl, anonKey, code, verifier)
+        exchangeAccountCode(baseUrl, anonKey, code, verifier, startedAt, options.signal)
       ),
       shell.openExternal(browserUrl.toString())
     ])
     return account
   } finally {
+    options.signal?.removeEventListener('abort', cancel)
     closeServer(server)
   }
 }
@@ -510,8 +543,10 @@ async function exchangeAccountCode(
   baseUrl: string,
   anonKey: string,
   code: string,
-  verifier: string
-): Promise<AccountState> {
+  verifier: string,
+  startedAt: number,
+  signal?: AbortSignal
+): Promise<VerifiedAccount> {
   const response = await fetch(`${baseUrl}/auth/v1/token?grant_type=pkce`, {
     method: 'POST',
     headers: {
@@ -535,13 +570,16 @@ async function exchangeAccountCode(
     typeof data.expires_in === 'number' && Number.isFinite(data.expires_in)
       ? Date.now() + data.expires_in * 1000
       : 0
-  const saved = saveAccountSession({
+  const session: StoredSession = {
     access_token: data.access_token,
     refresh_token: typeof data.refresh_token === 'string' ? data.refresh_token : '',
     expires_at: expiresAt,
     email: typeof data.user?.email === 'string' ? data.user.email : ''
-  })
-  if (!saved) {
+  }
+  const account = await verifySession(session)
+  signal?.throwIfAborted()
+  if (startedAt !== revision) throw new Error('Sign-in was closed.')
+  if (!saveAccountSession(session)) {
     throw new Error(
       "Your sign-in is secure — Collie never stores it as plain text. This " +
         "computer couldn't save it, so you'll sign in again next time you open " +
@@ -550,27 +588,33 @@ async function exchangeAccountCode(
         "normally on Linux."
     )
   }
-  return await getAccountState()
+  revision += 1
+  verification = null
+  verified = account
+  return account
 }
 
-/** Sign out: best-effort Supabase session revocation, then clear locally. */
+/** Clear local credentials first, then revoke this Supabase session. */
 export async function signOut(): Promise<AccountState> {
   const session = getStoredSession()
+  const cleared = clearAccountSession()
   const baseUrl = SUPABASE_URL.replace(/\/+$/, '')
   if (session?.access_token && baseUrl && SUPABASE_ANON_KEY) {
     try {
-      await fetch(`${baseUrl}/auth/v1/logout`, {
+      await fetch(`${baseUrl}/auth/v1/logout?scope=local`, {
         method: 'POST',
         headers: {
           apikey: SUPABASE_ANON_KEY,
           Authorization: `Bearer ${session.access_token}`,
           'Content-Type': 'application/json'
-        }
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000)
       })
     } catch {
       // Best-effort: local sign-out proceeds even if the server call fails.
     }
   }
-  clearAccountSession()
-  return await getAccountState()
+  if (!cleared) throw new Error('Collie could not remove the saved sign-in from this computer.')
+  return SIGNED_OUT
 }

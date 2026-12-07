@@ -5,7 +5,7 @@ import { resolve } from 'path'
 
 export default defineConfig({
   main: {
-    // Bake the optional account sign-in client config at build time
+    // Bake the account sign-in client config at build time
     // (account-config.ts reads process.env.COLLIE_SUPABASE_*). These are
     // PUBLIC Supabase client values — the anon/publishable key is designed
     // to ship in clients. release.yml sets them on the build step; without

@@ -612,6 +612,10 @@ export class CollieClient {
 
   close(): void {
     this.closed = true
+    this.disconnect()
+  }
+
+  disconnect(): void {
     this.connected = false
     if (this.coreEventsUnsub) {
       this.coreEventsUnsub()

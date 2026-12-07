@@ -17,14 +17,6 @@ export default function ManagedInferenceCard({ onActivated }: {
     setBusy(true)
     setNotice('')
     try {
-      if (!status?.signedIn) {
-        // Signing in must not silently switch the active provider — the
-        // user chooses "Use Collie AI" as an explicit next step.
-        await window.account.startSignIn()
-        const after = await window.account.inferenceStatus()
-        setStatus(after)
-        return
-      }
       const result = await window.account.useInference()
       if (!result.configured) throw new Error(result.error || 'Collie AI could not connect.')
       await onActivated()
@@ -44,9 +36,8 @@ export default function ManagedInferenceCard({ onActivated }: {
       )}
       <p className="text-sm">Your own provider connections stay saved. Collie AI never switches to a paid provider automatically.</p>
       <div className="flex gap-2">
-        <button type="button" className="secondary-button" disabled={busy || !status?.configured ||
-          (status.signedIn && !status.available)} onClick={() => void connect()}>
-          {busy ? 'Connecting…' : status?.signedIn ? 'Use Collie AI' : 'Sign in to Collie'}
+        <button type="button" className="secondary-button" disabled={busy || !status?.signedIn || !status.available} onClick={() => void connect()}>
+          {busy ? 'Connecting…' : 'Use Collie AI'}
         </button>
         <button type="button" className="secondary-button" disabled={busy} onClick={() => void refresh()}>
           Refresh allowance

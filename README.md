@@ -58,8 +58,7 @@ parts underneath:
   how friendly the chat gets.
 - **It uses *your* AI — not a subscription.** Sign in with your existing
   ChatGPT account, paste an API key (Claude, DeepSeek, OpenRouter, Groq,
-  and any OpenAI-compatible provider), or use a local model. No mandatory
-  Collie account, no forced monthly fee.
+  and any OpenAI-compatible provider), or use a local model.
 - **It remembers — on your machine.** Collie keeps its notes, settings, and
   history locally. Nothing is silently shipped off your device.
 - **It has a dog.** A Border Collie lives in the corner of your screen, with
@@ -109,9 +108,8 @@ are welcome too — but the normal path never requires them.
 - Paste an **API key** — Claude, DeepSeek, OpenRouter, Groq, and any
   OpenAI-compatible provider
 - Use a **local model** via Ollama
-- **Optional Collie account** — sign in from Settings in your system browser
-  (password or magic link); it's identity only, and your chats and files stay
-  on your machine
+- **Free Collie account** — sign in from the desktop app using an email link.
+  Private chats and model credentials stay on your machine.
 - Bundled **models.dev catalogue** — every provider and model at your
   fingertips, auto-refreshed weekly
 - Switch models anytime, right from the chat; connections are validated
@@ -151,9 +149,8 @@ are welcome too — but the normal path never requires them.
 **🛡️ Safety & reliability**
 
 - **Local-first everything** — memory, settings, and history in local SQLite;
-  no mandatory account, no silent uploads. The optional Collie account only
-  verifies your identity (hosted by Supabase) — chats, files, and history
-  stay on your machine.
+  private chats and files stay on your machine. Collie uses Supabase to
+  verify the account session required to use the desktop app.
 - Permissions engine with a broker → classifier → evaluator → store pipeline
 - **Rollback-safe updates** — a new version must boot healthy, or Collie
   rolls back to the last good one
@@ -206,10 +203,16 @@ if you like to verify before installing. The full source is here too (see
 > built-in updater rolls new versions back automatically if they don't boot
 > healthy.
 
-### 2. Connect your AI
+### 2. Sign in
 
-Collie needs a model provider to think with — bring your own, no Collie
-account required:
+Downloads are public. Open Collie and choose **Sign in or create an account**.
+Follow the email link on the same computer and return to Collie. You can
+[create an account on the website](https://heycollie.com/account?mode=signup)
+before installing.
+
+### 3. Connect your AI if needed
+
+Connect a model when Collie prompts you.
 
 - **Sign in** with your existing ChatGPT account, or
 - **Paste an API key** — Claude, DeepSeek, OpenRouter, Groq, and other
@@ -218,11 +221,8 @@ account required:
 
 Collie validates the connection and tells you what it found — *"DeepSeek
 connected and selected."* — and you can change models anytime from the chat.
-There's also an optional free Collie account (Settings → **Account**) for
-identity — it's never required, and your chats and files stay on your
-machine.
 
-### 3. Just talk
+### 4. Just talk
 
 That's it. Collie greets you, asks your name, and remembers it. You don't
 write prompts, learn syntax, or configure anything technical first — you just
@@ -255,6 +255,12 @@ npm run build
 npm run dev
 ```
 
+Set the public account client configuration before building or running the Electron
+shell. Use the project's Supabase URL and publishable key for
+COLLIE_SUPABASE_URL and COLLIE_SUPABASE_ANON_KEY. The [account system
+specification](docs/engineering/architecture/account-system-spec.md) describes
+the browser callback setup.
+
 Do not publish an installer from a local `dist` directory: release candidates
 must pass the documented clean-machine and immutable-artifact checks in
 [docs/operations/release/](docs/operations/release/).
@@ -265,7 +271,7 @@ must pass the documented clean-machine and immutable-artifact checks in
 collie-core/   Python 3.11+ runtime (adapted from nanobot)
   ├─ agent loop, providers, tools, MCP client, WebSocket transport  (vendored nanobot)
   ├─ permissions engine — broker → classifier → evaluator → store
-  ├─ SQLite settings & memory — local-first, no account
+  ├─ SQLite settings & memory
   ├─ services + OAuth, connectors catalogue, routines & automations
   ├─ subagents, plans, Gardener, voice, desktop Border Collie pet
   └─ IPC server (localhost WebSocket) + Telegram messenger
