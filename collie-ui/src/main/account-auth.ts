@@ -42,6 +42,10 @@ const CALLBACK_FAILED_HTML =
   '<!doctype html><html><head><meta charset="utf-8"><title>Collie sign-in</title></head>' +
   '<body><h1>Sign-in could not be completed</h1>' +
   '<p>Return to Collie and start sign-in again.</p></body></html>'
+const CALLBACK_STALE_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><title>Collie sign-in</title></head>' +
+  '<body><h1>This sign-in link is out of date</h1>' +
+  '<p>Open the latest sign-in email, or return to Collie to start again.</p></body></html>'
 const CALLBACK_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -431,7 +435,7 @@ function waitForAccountCallback(
         return
       }
       if (url.searchParams.get('state') !== expectedState) {
-        res.writeHead(400).end('Bad request')
+        res.writeHead(400, CALLBACK_HEADERS).end(CALLBACK_STALE_HTML)
         return
       }
       if (consumed) {

@@ -538,6 +538,8 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=attacker-code&state=not-the-issued-state`
     )
     expect(wrong.status).toBe(400)
+    expect(await wrong.text()).toContain('Open the latest sign-in email')
+    expect(wrong.headers.get('referrer-policy')).toBe('no-referrer')
     expect(testState.exchange).toBeNull()
 
     // A callback with NO state at all is equally rejected.

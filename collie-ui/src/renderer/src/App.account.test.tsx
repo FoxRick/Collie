@@ -33,6 +33,7 @@ const bridge = vi.hoisted(() => {
     desktopAccess: vi.fn(),
     accessListeners: new Set<(allowed: boolean) => void>(),
     startSignIn: vi.fn(),
+    signOut: vi.fn(),
     secretCount: vi.fn()
   }
 })
@@ -62,7 +63,8 @@ beforeEach(() => {
       bridge.accessListeners.add(listener)
       return () => bridge.accessListeners.delete(listener)
     },
-    startSignIn: bridge.startSignIn
+    startSignIn: bridge.startSignIn,
+    signOut: bridge.signOut
   })
   vi.stubGlobal('collie', {
     storedSecretCount: bridge.secretCount,
@@ -133,6 +135,17 @@ describe('desktop account onboarding', () => {
     expect(container.textContent).toContain('Sign in to Collie')
     expect(container.textContent).not.toContain('Welcome to Collie')
     expect(bridge.client.disconnect).toHaveBeenCalled()
+  })
+
+  it('lets a user switch accounts before connecting a model', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.signOut.mockImplementationOnce(async () => {
+      for (const listener of bridge.accessListeners) listener(false)
+    })
+    await launch()
+    await click('Sign out of Collie')
+    expect(bridge.signOut).toHaveBeenCalledOnce()
+    expect(container.querySelector('h1')?.textContent).toBe('Sign in to Collie')
   })
 
   async function openSignedInChatWithoutModel(): Promise<void> {

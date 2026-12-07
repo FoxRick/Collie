@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChevronDown, ChevronUp, Key, Search, ShieldCheck, Sparkles } from 'lucide-react'
 import { collieClient, type CatalogueProvider } from '../lib/ipc'
 import {
@@ -17,6 +17,7 @@ const OLLAMA_BASE_URL = 'http://localhost:11434/v1'
 interface Props {
   onDone: () => void
   onCancel?: () => void
+  accountAction?: ReactNode
 }
 
 export const configureWelcomeApiKey = configureApiKeyProvider
@@ -63,7 +64,7 @@ function secureStorageFix(platform: string | null | undefined): string {
   }
 }
 
-export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.Element {
+export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props): React.JSX.Element {
   const [busyOAuth, setBusyOAuth] = useState<'chatgpt' | null>(null)
   const [busyKey, setBusyKey] = useState(false)
   const [error, setError] = useState('')
@@ -426,6 +427,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
           </p>
         </div>
 
+        {accountAction}
         <ManagedInferenceCard onActivated={onDone} />
         <button
           onClick={() => void signInOAuth('chatgpt')}

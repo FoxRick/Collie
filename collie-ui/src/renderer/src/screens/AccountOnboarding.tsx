@@ -70,7 +70,7 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
         {busy && (
           <>
             <p role="status" className="text-center text-sm">
-              Open the link emailed to you on this computer, then return to Collie.
+              Enter your email in the browser, then open the link on this computer and return to Collie.
             </p>
             <button
               type="button"

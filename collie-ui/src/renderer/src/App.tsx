@@ -26,7 +26,30 @@ function SignedInApp(): React.JSX.Element {
   const [replayingOnboarding, setReplayingOnboarding] = useState(false)
   const [autoOpenStarter, setAutoOpenStarter] = useState(false)
   const [offlineMessage, setOfflineMessage] = useState('')
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState('')
   const t = useT()
+
+  async function signOut(): Promise<void> {
+    setSigningOut(true)
+    setSignOutError('')
+    try {
+      await window.account.signOut()
+    } catch {
+      setSignOutError('Collie could not sign out. Please try again.')
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  const signOutAction = (
+    <div className="self-center text-center text-sm">
+      <button type="button" className="px-2 py-1 underline" disabled={signingOut} onClick={() => void signOut()}>
+        {signingOut ? 'Signing out…' : 'Sign out of Collie'}
+      </button>
+      {signOutError && <p role="alert">{signOutError}</p>}
+    </div>
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -138,6 +161,7 @@ function SignedInApp(): React.JSX.Element {
         >
           Try again
         </button>
+        {signOutAction}
       </div>
     )
   }
@@ -152,6 +176,7 @@ function SignedInApp(): React.JSX.Element {
           setAutoOpenStarter(true)
         }}
         onCancel={replayingOnboarding ? () => setReplayingOnboarding(false) : undefined}
+        accountAction={replayingOnboarding ? undefined : signOutAction}
       />
     )
   }
