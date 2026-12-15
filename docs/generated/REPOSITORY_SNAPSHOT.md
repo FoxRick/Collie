@@ -15,7 +15,7 @@
 - Core Python test files: **266**
 - Desktop TypeScript/TSX files: **234**
 - Desktop test files: **91**
-- Active Markdown docs: **52**
+- Active Markdown docs: **53**
 - Archived Markdown docs: **0**
 
 ## Collie-owned core module groups
