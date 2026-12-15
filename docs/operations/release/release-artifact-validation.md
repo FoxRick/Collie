@@ -19,7 +19,6 @@ Get-FileHash -Algorithm SHA256 `
   Collie-Setup-<version>.exe, `
   Collie-Setup-<version>.exe.blockmap, `
   alpha.yml |
-  ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), $_.Path.Split('\')[-1] } |
   ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), $_.Path.Split('\')[-1] }
 ```
 

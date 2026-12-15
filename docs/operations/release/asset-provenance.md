@@ -6,8 +6,8 @@
 This register covers product-branded visual assets included in this public
 source snapshot and in distributable installers. Every asset is recorded
 with its repository path, SHA-256 (in the durable hash manifest
-[`asset-provenance.sha256`](asset-provenance.sha256), regenerable with
-`sha256sum` over the listed paths), creator/assignment, and permitted uses.
+[`asset-provenance.sha256`](asset-provenance.sha256), computed over committed
+Git blobs, before any checkout line-ending conversion), creator/assignment, and permitted uses.
 
 ## Collie-branded visual assets
 
@@ -27,6 +27,11 @@ the website, social media, and paid marketing.
 | Desktop portrait sheet | `collie-ui/src/renderer/src/assets/agents/dog-portrait-sheet-20.png` | Created for Collie (owner-directed, AI-assisted). **Cleared.** |
 | Desktop portrait and paw graphics | `collie-ui/src/renderer/src/assets/portrait/{concerned,happy,idle,paw-front-brand,sleepy,thinking}.webp` | Created for Collie (owner-directed, AI-assisted); `happy.webp` is the designated official portrait. **Cleared.** |
 | Composer expression artwork | `collie-ui/src/renderer/src/assets/portrait/expression-{ears,eyes,mouth,paw,ready}-v2.webp`, `expressions-v2.json`, `idle-sheet.webp`, `click-reaction-sheet.webp` | Derived offline from the existing owner-created website paintings by `generate-expression-assets.cjs`; source hashes and method are recorded in `expressions-v2.json`. Same owner assignment and installer-use permission as the registered portraits. **Cleared.** |
+
+The manifest includes the reframed portraits from `224396e` and the updated
+`collie-ui/src/renderer/src/assets/agents/dog-portrait-sheet-30.png` from
+`04d9d3b`. The hashes identify the files in source.
+The review date above refers to the original clearance record.
 
 ## Third-party marks
 
