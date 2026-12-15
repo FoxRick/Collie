@@ -3,6 +3,8 @@
 **Status:** implemented text-only subset; draft pending desktop review
 
 The ghost button next to New chat opens a separate temporary conversation.
+Enter sends a message and Shift+Enter inserts a new line. Confirming input
+with an IME leaves the draft in place.
 Closing it, selecting another chat/view, losing the core connection, or quitting
 discards its active history. Stop cancels a reply while keeping the open chat.
 There is no conversion, export, recovery, or handoff into a saved conversation.
