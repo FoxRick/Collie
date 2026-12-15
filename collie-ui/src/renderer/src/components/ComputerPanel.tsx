@@ -29,6 +29,12 @@ export default function ComputerPanel({ conversationId }: { conversationId: stri
     setText(''); setMessage(''); setBusy(false); setDesktop(false); setCoordinates(''); setForeground(false)
   }, [conversationId])
   if (!conversationId) return null
+  if (!navigator.platform.startsWith('Win')) {
+    return <section aria-label="Computer control" style={{ padding: '8px 16px' }}>
+      <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Computer · local preview</button>
+      {expanded && <p>Computer control is currently available only on Windows.</p>}
+    </section>
+  }
   const action = async (operation: string, screenshot = false, expand = false): Promise<void> => {
     const current = ++generation.current
     setBusy(true); setMessage('')

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./python', () => ({
   coreState: vi.fn(() => ({ state: 'running', port: 3818, token: '', error: '' })),
+  onCoreReady: vi.fn(),
   ipcToken: 'test-token'
 }))
 
@@ -11,7 +12,8 @@ vi.mock('./secrets', () => ({
 }))
 
 import { setRuntimeAccess } from './runtime-access'
-import { commandWithCore, coreSend, pushStoredSecretsToCore } from './core-client'
+import { coreState, onCoreReady } from './python'
+import { commandWithCore, coreSend, pushStoredSecretsToCore, stopCoreBroker } from './core-client'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -27,6 +29,7 @@ class FakeWebSocket {
     })
   }
 
+  onmessage: ((event: { data: string }) => void) | null = null
   onopen: (() => void) | null = null
   onerror: (() => void) | null = null
   onclose: (() => void) | null = null
@@ -44,6 +47,7 @@ class FakeWebSocket {
     // Auto-ack every command so the push completes.
     const frame = JSON.parse(data) as { id?: string }
     queueMicrotask(() => {
+      this.onmessage?.({ data: JSON.stringify({ type: 'ok', id: frame.id, data: {} }) })
       for (const listener of this.messageListeners) {
         listener({ data: JSON.stringify({ type: 'ok', id: frame.id, data: {} }) })
       }
@@ -71,6 +75,39 @@ it('blocks both renderer and privileged commands after access expires', async ()
   loadSecretsMock.mockReturnValue({ openai: 'example-key' })
   await pushStoredSecretsToCore()
   expect(FakeWebSocket.instances).toHaveLength(0)
+})
+
+describe('core startup', () => {
+  afterEach(() => {
+    stopCoreBroker()
+    vi.useRealTimers()
+  })
+
+  it('shares a single connection after the core reports ready', async () => {
+    vi.mocked(coreState).mockReturnValueOnce({ ...coreState(), state: 'starting' })
+    const unsubscribe = vi.fn()
+    vi.mocked(onCoreReady).mockReturnValueOnce(unsubscribe)
+    const requests = ['one', 'two'].map(id => coreSend({ type: 'get_status', id }))
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    vi.mocked(onCoreReady).mock.calls[0][0]()
+    await Promise.all(requests)
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(FakeWebSocket.instances[0].sent).toHaveLength(2)
+  })
+
+  it.each(['lock', 'timeout'])('clears the pending startup on %s', async (reason) => {
+    vi.useFakeTimers()
+    vi.mocked(coreState).mockReturnValueOnce({ ...coreState(), state: 'stopped' })
+    const unsubscribe = vi.fn()
+    vi.mocked(onCoreReady).mockReturnValueOnce(unsubscribe)
+    const request = coreSend({ type: 'get_status', id: 'pending' })
+    if (reason === 'lock') stopCoreBroker()
+    else vi.advanceTimersByTime(5000)
+    await expect(request).rejects.toThrow(reason === 'lock' ? /closed/ : /timed out/)
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(FakeWebSocket.instances).toHaveLength(0)
+  })
 })
 
 describe('pushStoredSecretsToCore', () => {

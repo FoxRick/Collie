@@ -22,7 +22,7 @@
  *     them to the renderer.
  * The token is never exposed to the renderer through any of these.
  */
-import { coreState, ipcToken } from './python'
+import { coreState, ipcToken, onCoreReady } from './python'
 import { loadSecrets } from './secrets'
 import { canUseRuntime, requireRuntimeAccess } from './runtime-access'
 
@@ -231,7 +231,26 @@ class CoreBroker {
     }
     if (this.connecting) return this.connecting
 
-    const { port } = coreState()
+    const { state, port } = coreState()
+    // The account gate can mount the renderer before Python has selected a
+    // port. Share one bounded wait, cancelled by stop() on sign-out.
+    if (state === 'starting' || state === 'stopped') {
+      this.connecting = new Promise<WebSocket>((resolve, reject) => {
+        const finish = (error?: Error): void => {
+          unsubscribe()
+          clearTimeout(timer)
+          this.connecting = null
+          this.cancelConnect = null
+          if (error) reject(error)
+          else resolve(this.ensureConnected())
+        }
+        const unsubscribe = onCoreReady(() => finish())
+        const timer = setTimeout(() => finish(new Error('Core startup timed out')), CONNECT_TIMEOUT_MS)
+        this.cancelConnect = () => finish(new Error('Core connection closed'))
+      })
+      return this.connecting
+    }
+    if (state === 'failed') throw new Error('Core startup failed')
     this.connecting = new Promise<WebSocket>((resolve, reject) => {
       let settled = false
       const ws = new WebSocket(`ws://127.0.0.1:${port}`, [`collie-${ipcToken}`])
