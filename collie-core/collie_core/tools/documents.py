@@ -1,7 +1,7 @@
 """Documents tool: docs and files via MCP (F034, Step 39).
 
 Points the model at the connected files service's MCP tools (Google Drive /
-Dropbox); otherwise nudges the user toward Settings → Services.
+Dropbox); otherwise nudges the user toward Connections.
 """
 
 from __future__ import annotations
@@ -53,10 +53,7 @@ class DocumentsTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Find, read, or summarize the user's documents. Connect Google "
-            "Drive or Dropbox in Settings → Services first."
-        )
+        return "Find, read or summarize files with a connected document service."
 
     @classmethod
     def enabled(cls, ctx: Any) -> bool:
@@ -77,7 +74,6 @@ class DocumentsTool(Tool):
             }.get(action, "work with documents")
             return mcp_tools_hint(connected, task)
         return (
-            "I'd dig through your documents, but no files service is "
-            "connected yet! Connect Google Drive or Dropbox in "
-            "**Settings → Services** and I'll fetch anything you need."
+            "I can’t access your cloud files. Attach a document here for me to read. "
+            "Check **Connections** in the sidebar to see what’s available."
         )

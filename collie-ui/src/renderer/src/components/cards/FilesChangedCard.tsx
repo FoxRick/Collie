@@ -114,8 +114,8 @@ export default function FilesChangedCard({ data }: { data: Record<string, unknow
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-semibold">{fileLabel}</span>
             <span className="mt-0.5 flex gap-2 text-xs font-medium tabular-nums">
-              <span className="text-emerald-700">+{additions}</span>
-              <span className="text-rose-700">-{deletions}</span>
+              {additions > 0 && (<span className="text-emerald-700">+{additions}</span>)}
+              {deletions > 0 && (<span className="text-rose-700">-{deletions}</span>)}
             </span>
           </span>
           <ChevronDown aria-hidden="true" className="text-stone-400 transition-transform group-open:rotate-180" size={16} />
@@ -125,14 +125,14 @@ export default function FilesChangedCard({ data }: { data: Record<string, unknow
             {files.map((file, index) => (
               <li className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-stone-50" key={`${file.path}-${index}`}>
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-stone-700" title={file.path}>{file.path}</span>
-                <span className="hidden rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500 sm:inline">{statusLabel(file.status)}</span>
-                <span className="shrink-0 text-xs font-medium tabular-nums text-emerald-700">+{file.additions}</span>
-                <span className="shrink-0 text-xs font-medium tabular-nums text-rose-700">-{file.deletions}</span>
+                <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-600">{statusLabel(file.status)}</span>
+                {file.additions > 0 && (<span className="shrink-0 text-xs font-medium tabular-nums text-emerald-700">+{file.additions}</span>)}
+                {file.deletions > 0 && (<span className="shrink-0 text-xs font-medium tabular-nums text-rose-700">-{file.deletions}</span>)}
               </li>
             ))}
           </ul>
           {undoable && (
-            <div className="mt-2 border-t border-stone-100 pt-2" aria-label="Undo changes">
+            <div aria-live="polite" className="mt-2 border-t border-stone-100 pt-2" aria-label="Undo changes">
               {undoState === 'undone' ? (
                 <p className="text-xs font-medium text-emerald-700">✓ {notice}</p>
               ) : (

@@ -7,6 +7,7 @@ export const es: Partial<Record<keyof typeof en, string>> = {
 
   'sidebar.newChat': 'Nuevo chat',
   'sidebar.searchPlaceholder': 'Olfatear los chats...',
+  'sidebar.shared': 'Conversaciones compartidas',
   'sidebar.searchLabel': 'Buscar conversaciones',
   'sidebar.empty': '¡Aún no hay nada! Empieza un chat — soy todo oídos.',
   'sidebar.noMatches': 'Sin resultados — mi olfato no encontró nada.',

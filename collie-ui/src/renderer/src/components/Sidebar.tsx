@@ -337,8 +337,8 @@ export default function Sidebar({
 
       <nav className="sidebar-primary px-3" aria-label="Primary navigation">
         {accountSignedIn === true && (
-          <button type="button" className={`sidebar-nav-item ${activeView === 'shared' ? 'is-active' : ''}`} onClick={() => onNavigate('shared')}>
-            <Users size={16} /> <span>Shared conversations</span>
+          <button type="button" className={`sidebar-nav-item ${activeView === 'shared' ? 'is-active' : ''}`} aria-current={activeView === 'shared' ? 'page' : undefined} onClick={() => onNavigate('shared')}>
+            <Users size={16} /> <span>{t('sidebar.shared')}</span>
           </button>
         )}
         {primaryItems.map(({ key, label, icon: Icon }) => (

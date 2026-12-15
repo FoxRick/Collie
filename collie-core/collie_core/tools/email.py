@@ -1,7 +1,7 @@
 """Email tool: Gmail/Outlook via MCP (F022).
 
 When no email service is connected, this tool nudges the user toward
-Settings → Services. Once connected, it points the model at the service's
+Connections. Once connected, it points the model at the service's
 registered MCP tools (``mcp_gmail_*`` / ``mcp_outlook_*``).
 """
 
@@ -52,10 +52,7 @@ class EmailTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Check your inbox, read emails, search, or draft replies. "
-            "Connect Gmail or Outlook in Settings → Services first."
-        )
+        return "Read, search or draft replies with a connected mailbox."
 
     @property
     def read_only(self) -> bool:
@@ -95,31 +92,28 @@ class EmailTool(Tool):
 
         if action == "list":
             return (
-                "I'd love to sort through your inbox, but you haven't connected "
-                "an email account yet! Go to **Settings → Services** and connect "
-                "Gmail or Outlook — it takes one click."
+                "I can’t open your inbox. Paste an email here and I can summarize it. "
+                "Gmail and Outlook are marked Coming soon in **Connections**."
             )
 
         if action == "search":
             query = str(kwargs.get("query") or "")
             friendly = f' for "{query}"' if query else ""
             return (
-                f"I'd dig through your mail{friendly}, but you need to connect "
-                "an email account first. Head to **Settings → Services** — Gmail "
-                "or Outlook, one click and I'll do the rest!"
+                f"I can’t search your inbox. Try searching{friendly} in your email app. "
+                "Gmail and Outlook are marked Coming soon in **Connections**."
             )
 
         if action == "read":
             return (
-                "I'd pull up that email, but you haven't connected an email "
-                "account yet! Connect Gmail or Outlook in **Settings → Services** "
-                "and I'll fetch it right away."
+                "I can’t read your email. Paste the parts you’d like me to explain. "
+                "Gmail and Outlook are marked Coming soon in **Connections**."
             )
 
         if action == "draft":
             return (
-                "I'd draft that reply for you, but first connect your email in "
-                "**Settings → Services**. Gmail or Outlook — just pick one!"
+                "I can draft a reply here. Paste the email or tell me what to say. "
+                "Gmail and Outlook are marked Coming soon in **Connections**."
             )
 
         return self.error(

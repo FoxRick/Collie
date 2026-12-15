@@ -1,7 +1,7 @@
 """Notes tool: Apple Notes / Notion / Obsidian via MCP (F026).
 
 When no notes service is connected, this tool nudges the user toward
-Settings → Services. Once connected, it points the model at the service's
+Connections. Once connected, it points the model at the service's
 registered MCP tools (``mcp_notion_*`` / ``mcp_apple_notes_*``).
 """
 
@@ -52,10 +52,7 @@ class NotesTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Create, search, or list your notes. Connect Apple Notes, Notion, "
-            "or Obsidian in Settings → Services first."
-        )
+        return "Create, search or list notes with a connected notes app."
 
     @property
     def read_only(self) -> bool:
@@ -96,25 +93,22 @@ class NotesTool(Tool):
         if action == "create":
             title = str(kwargs.get("title") or "Untitled")
             return (
-                f"I'd love to save that note '{title}' for you, but you haven't "
-                "connected a notes app yet! Go to **Settings → Services** and "
-                "connect Apple Notes, Notion, or Obsidian."
+                f"I couldn’t save ‘{title}’. I can draft the note here for you to copy. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         if action == "search":
             query = str(kwargs.get("query") or "")
             friendly = f' for "{query}"' if query else ""
             return (
-                f"I'd search through your notes{friendly}, but you need to "
-                "connect a notes app first. Head to **Settings → Services** — "
-                "Apple Notes, Notion, or Obsidian, one click away!"
+                f"I can’t search your notes. Try searching{friendly} in your notes app. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         if action == "list_recent":
             return (
-                "I'd pull up your recent notes, but you haven't connected a "
-                "notes app yet! Connect Apple Notes, Notion, or Obsidian in "
-                "**Settings → Services**."
+                "I can’t see your recent notes. Paste a note here and I can summarize it. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         return self.error(
