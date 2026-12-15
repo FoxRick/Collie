@@ -492,6 +492,7 @@ const SIGNED_OUT_CHANNELS = new Set([
   'account:cancel-sign-in',
   'account:sign-out',
   'collie:core-state',
+  'collie:desktop-ready',
   'collie:show-window',
   'collie:update-status',
   'collie:check-for-update',
@@ -524,7 +525,8 @@ function registerIpc(): void {
   }
 
   handle('collie:desktop-ready', (ready: boolean) => {
-    desktopActions.setReady(ready === true)
+    // The renderer unsubscribes after lockDesktop has reset the queue.
+    if (canUseRuntime()) desktopActions.setReady(ready === true)
   })
   handle('collie:desktop-menu', (state: DesktopMenuState) => {
     if (!state || !Array.isArray(state.conversations)) return

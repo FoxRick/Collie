@@ -50,6 +50,18 @@ afterEach(() => {
 })
 
 describe('ApprovalSheet accessibility', () => {
+  it('keeps the full browser destination visible without internal routing IDs', () => {
+    const request = {
+      ...approval('browser', 'Open browser'),
+      action: 'browser.open',
+      resource: 'browser:conversation-id:manual:session-id:https://example.com:8888/path'
+    }
+    const container = render(<ApprovalSheet approval={request} inline onResolved={() => undefined} />)
+    const label = container.querySelector('.approval-destination')?.textContent
+    expect(label).toContain('Browser at https://example.com:8888/path')
+    expect(label).not.toContain('session-id')
+  })
+
   it('offers run-wide approval only when the backend marks the request eligible', () => {
     const request = {
       ...approval('eligible', 'Update this local file'),

@@ -60,7 +60,7 @@ export default function BrowserPanel({ conversationId }: { conversationId: strin
   return <section aria-label="Browser" style={{ padding: '8px 16px', maxHeight: 320, overflow: 'auto', flexShrink: 0, minWidth: 0 }}>
     <button type="button" onClick={() => { setExpanded(!expanded); if (!expanded) invoke('list') }}>Browser · preview</button>
     {expanded && <div>
-      <p>A separate Edge window. Actions ask permission. Take over to sign in, then Resume with the visible site's address. No browser service account needed.</p>
+      <p>Collie opens a separate browser window. Actions ask permission. Take over to sign in, then Resume with the visible site's address. No browser service account needed.</p>
       <input aria-label="Browser address" placeholder="https://example.com" value={url} onChange={e => setUrl(e.target.value)} />
       <button disabled={busy} onClick={() => invoke('open')}>Open browser</button>
       <select aria-label="Browser session" value={selected} onChange={e => { setSelected(e.target.value); setResult({}); setRef('') }}>
