@@ -252,6 +252,13 @@ export async function collaborationBackend(
     const detail =
       body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
     if (detail.code === 'PGRST202') throw new CollaborationUnavailable()
+    if (
+      command === 'enroll_device' &&
+      detail.code === 'P0001' &&
+      detail.message === 'ROLLOUT_DISABLED'
+    ) {
+      throw new CollaborationUnavailable()
+    }
     throw new Error(
       typeof detail.message === 'string'
         ? detail.message

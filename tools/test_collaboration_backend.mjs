@@ -66,7 +66,10 @@ async function asActor(actor, text, params = []) {
 
 async function command(actor, name, payload) {
   currentStep = `actor ${actor} command ${name}`;
-  const result = await asActor(actor, 'select public.collaboration_command($1,$2::jsonb) as value', [name, JSON.stringify(payload)]);
+  // Match the desktop's PostgREST keys so a parameter rename fails locally.
+  const result = await asActor(actor,
+    'select public.collaboration_command(p_command => $1, p_payload => $2::jsonb) as value',
+    [name, JSON.stringify(payload)]);
   return result.rows[0].value;
 }
 
@@ -169,6 +172,12 @@ async function installMigration() {
     }
   }
   await sql('insert into auth.users(id) values ($1),($2),($3)', [ids.alice, ids.bob, ids.mallory]);
+  await rejectsCode(command(ids.alice, 'enroll_device', {
+    device_id: ids.aliceDevice, label: 'Desktop', public_key: 'fixture',
+  }), 'ROLLOUT_DISABLED');
+  const initial = await command(ids.alice, 'bootstrap', {});
+  assert.equal(initial.rollout.user_enabled, false);
+  assert.equal(initial.gates.shared_text, false);
   for (const userId of [ids.alice, ids.bob, ids.mallory]) {
     await rolloutCommand('set_user', { user_id: userId, enabled: true });
   }
