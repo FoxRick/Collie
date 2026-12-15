@@ -963,8 +963,12 @@ app.on('will-quit', (event) => {
   stopKeychainServer()
   void Promise.allSettled([stopRuntime, stopCore(), stopPet()]).then(() => {
     childrenStopped = true
-    clearShutdownBackstop()
-    app.quit()
+    // With no running children, this microtask can run before Electron has
+    // finished cancelling will-quit. A reentrant quit is ignored on Windows.
+    setImmediate(() => {
+      clearShutdownBackstop()
+      app.quit()
+    })
   })
 })
 
