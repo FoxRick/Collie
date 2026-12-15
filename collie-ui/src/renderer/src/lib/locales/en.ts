@@ -5,6 +5,7 @@ export const en = {
 
   'sidebar.newChat': 'New chat',
   'sidebar.searchPlaceholder': 'Search chats...',
+  'sidebar.shared': 'Shared conversations',
   'sidebar.searchLabel': 'Search conversations',
   'sidebar.empty': "Nothing here yet! Start a chat — I'm all ears.",
   'sidebar.noMatches': 'No matches found.',

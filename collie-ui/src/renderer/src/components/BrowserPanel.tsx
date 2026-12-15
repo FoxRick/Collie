@@ -57,10 +57,10 @@ export default function BrowserPanel({ conversationId }: { conversationId: strin
   }
   const handedOff = sessions.find(s => s.session_id === selected)?.handed_off
   const element = result.elements?.find(e => e.ref === ref)
-  return <section aria-label="Browser" style={{ padding: '8px 16px', maxHeight: 320, overflow: 'auto', flexShrink: 0, minWidth: 0 }}>
-    <button type="button" onClick={() => { setExpanded(!expanded); if (!expanded) invoke('list') }}>Browser · preview</button>
+  return <section className="control-preview" aria-label="Browser" style={{ padding: '8px 16px', maxHeight: 320, overflow: 'auto', flexShrink: 0, minWidth: 0 }}>
+    <button type="button" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded) invoke('list') }}>Browser · preview</button>
     {expanded && <div>
-      <p>Collie opens a separate browser window. Actions ask permission. Take over to sign in, then Resume with the visible site's address. No browser service account needed.</p>
+      <p>Collie opens a separate browser window. Enter an address and choose Open browser. To sign in yourself, choose Take over. Then enter the current address and choose Resume with approval.</p>
       <input aria-label="Browser address" placeholder="https://example.com" value={url} onChange={e => setUrl(e.target.value)} />
       <button disabled={busy} onClick={() => invoke('open')}>Open browser</button>
       <select aria-label="Browser session" value={selected} onChange={e => { setSelected(e.target.value); setResult({}); setRef('') }}>
@@ -100,10 +100,10 @@ export default function BrowserPanel({ conversationId }: { conversationId: strin
         <button disabled={!ref} onClick={() => fileAction('upload')}>Choose file to upload…</button>
         <button disabled={!ref} onClick={() => fileAction('download')}>Save public download…</button>
       </fieldset>
-      {busy && <p role="status">Waiting for approval or browser… Stop remains available.</p>}
+      {busy && <p role="status">Waiting for approval or the browser…</p>}
       {error && <p role="alert">{error}</p>}
       {result.message && <p role="status">{result.message}</p>}
-      {result.truncated && <p>This page is large. Only a bounded portion is shown.</p>}
+      {result.truncated && <p>This page is large. Only part of it is shown.</p>}
       {result.text && <pre style={{ whiteSpace: 'pre-wrap' }}>{result.text}</pre>}
       {result.screenshot && <img src={result.screenshot} alt="Browser capture with input fields masked; for your inspection" style={{ maxWidth: '100%' }} />}
     </div>}

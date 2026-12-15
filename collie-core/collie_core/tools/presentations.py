@@ -64,11 +64,7 @@ class PresentationsTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Help with presentations: draft a slide-by-slide outline, or — "
-            "with Google Drive connected in Settings → Services — create the "
-            "deck there."
-        )
+        return "Draft a slide outline or create a deck with a connected service."
 
     @classmethod
     def enabled(cls, ctx: Any) -> bool:
@@ -104,9 +100,8 @@ class PresentationsTool(Tool):
             if connected is not None:
                 return mcp_tools_hint(connected, "create the presentation")
             return (
-                "I can draft the outline right now (action=outline), but to "
-                "create the deck itself, connect Google Drive in "
-                "**Settings → Services** first!"
+                "I can draft the outline here, but I can’t create a deck in Google Drive. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         return self.error(f"Not sure what to do with action '{action}'. Try outline or create.")

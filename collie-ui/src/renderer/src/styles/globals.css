@@ -3798,3 +3798,42 @@ button {
 .shared-workspace button:disabled { opacity: .5; cursor: not-allowed; }
 .shared-copy-choice { display: flex; align-items: start; gap: 8px; margin: 8px 0; overflow-wrap: anywhere; } .shared-copy-choice input { flex: 0 0 auto; }
 .shared-participants { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; } .shared-participant { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .75rem; } .shared-avatar { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--paper-deep); color: var(--ink); }
+
+.control-preview {
+  min-width: 0;
+  font-size: 0.875rem;
+  color: var(--collie-text);
+  overflow-wrap: anywhere;
+}
+
+.control-preview :is(div, fieldset) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  margin-top: 0.5rem;
+}
+
+.control-preview :is(p, fieldset, legend, label, pre) {
+  width: 100%;
+}
+
+.control-preview :is(button, select, input:not([type="checkbox"])) {
+  max-width: 100%;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--collie-border);
+  border-radius: 0.5rem;
+  background: var(--collie-surface);
+  color: inherit;
+}
+
+.control-preview input[type="checkbox"] { margin-right: 0.5rem; }
+.control-preview button:enabled:hover,
+.control-preview button[aria-pressed="true"],
+.control-preview button[aria-expanded="true"] { border-color: currentColor; }
+.control-preview :is(button, input, select):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.control-preview :is(button, input, select):disabled { opacity: 0.55; }

@@ -1,7 +1,7 @@
 """Calendar tool: Google/Apple Calendar via MCP (F021).
 
 When no calendar service is connected, this tool nudges the user toward
-Settings → Services. Once connected, it points the model at the service's
+Connections. Once connected, it points the model at the service's
 registered MCP tools (``mcp_google_calendar_*``).
 """
 
@@ -60,10 +60,7 @@ class CalendarTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Check your calendar, create events, or find free time slots. "
-            "Connect Google Calendar or Apple Calendar in Settings → Services first."
-        )
+        return "Check events, create events or find free time with a connected calendar."
 
     @property
     def read_only(self) -> bool:
@@ -112,25 +109,22 @@ class CalendarTool(Tool):
         if action == "list":
             date_range = str(kwargs.get("date_range") or "today")
             return (
-                f"I'd love to check your calendar for {date_range}, but you haven't "
-                "connected a calendar yet! Head to **Settings → Services** and "
-                "connect Google Calendar or Apple Calendar — it takes just a click."
+                f"I can’t check your calendar for {date_range}. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         if action == "create":
             title = str(kwargs.get("title") or "Untitled event")
             return (
-                f"I'd love to add '{title}' to your calendar! But first, connect "
-                "Google Calendar or Apple Calendar in **Settings → Services** — "
-                "it's one click and I'll handle the rest."
+                f"I couldn’t add ‘{title}’ to your calendar. You can add it in your calendar app. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         if action == "find_free":
             duration = int(kwargs.get("duration_minutes") or 30)
             return (
-                f"I can find {duration}-minute slots for you once you connect a "
-                "calendar in **Settings → Services**. Google Calendar or Apple "
-                "Calendar — just pick one!"
+                f"I can’t check your calendar for a {duration}-minute opening. "
+                "Check **Connections** in the sidebar to see what’s available."
             )
 
         return self.error(

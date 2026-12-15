@@ -1,7 +1,7 @@
 """Smart Home tool: Philips Hue / HomeKit / Google Home via MCP (F033, Step 35).
 
 Points the model at the connected home service's MCP tools; otherwise nudges
-the user toward Settings → Services.
+the user toward Connections.
 """
 
 from __future__ import annotations
@@ -43,11 +43,7 @@ class SmartHomeTool(Tool):
 
     @property
     def description(self) -> str:
-        return (
-            "Control smart home devices — lights, scenes, thermostat, locks. "
-            "Connect Philips Hue (or another home service) in "
-            "Settings → Services first."
-        )
+        return "Control devices with a connected smart home service."
 
     @property
     def read_only(self) -> bool:
@@ -75,7 +71,6 @@ class SmartHomeTool(Tool):
             }.get(action, "control the home")
             return mcp_tools_hint(connected, task)
         return (
-            "I'd love to run the house, but no smart home service is "
-            "connected yet! Head to **Settings → Services** and connect "
-            "Philips Hue — one click and I've got the lights."
+            "I can’t reach your devices. Try your smart home app. "
+            "Check **Connections** in the sidebar to see what’s available."
         )
