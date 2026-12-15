@@ -96,6 +96,21 @@ afterEach(() => {
 })
 
 describe('protected collaboration orchestration', () => {
+  it('shows unavailable outside the pilot and retries enrollment on the next bootstrap', async () => {
+    const { bootstrapCollaboration } = await import('./collaboration')
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'P0001', message: 'ROLLOUT_DISABLED' }), {
+        status: 400
+      })
+    )
+    await expect(bootstrapCollaboration()).resolves.toEqual({ feature_enabled: false })
+    expect(state.calls.map(call => call.type)).toEqual(['collaboration_bind_identity'])
+    await expect(bootstrapCollaboration()).resolves.toMatchObject({ account: { id: 'user-a' } })
+    expect(vi.mocked(global.fetch).mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)).p_command
+    )).toEqual(['enroll_device', 'enroll_device', 'bootstrap'])
+  })
+
   it('can retry enrollment and bootstrap when the collaboration RPC is missing', async () => {
     const { bootstrapCollaboration } = await import('./collaboration')
     const missing = () => new Response(JSON.stringify({
