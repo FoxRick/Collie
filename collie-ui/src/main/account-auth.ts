@@ -21,7 +21,7 @@ import { createServer, type Server } from 'http'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from '../shared/account-config'
-import { secureStorageAvailable } from './secrets'
+import { resetSecureStorageCache, secureStorageAvailable } from './secrets'
 
 /** Fixed callback port — must match the Supabase redirect allowlist. */
 export const CALLBACK_PORT = 8123
@@ -482,6 +482,17 @@ function closeServer(server: Server): void {
   }
 }
 
+function storageRecovery(): string {
+  switch (process.platform) {
+    case 'linux':
+      return 'Unlock GNOME Keyring or KWallet and try again. If this continues, quit Collie and reopen it from your desktop session.'
+    case 'darwin':
+      return 'Unlock your Mac’s Keychain and try again.'
+    default:
+      return 'Sign back in to Windows and try again.'
+  }
+}
+
 /**
  * Start the browser sign-in flow and return the resulting account state.
  * Throws a user-facing error when the app is not configured or the fixed
@@ -494,6 +505,12 @@ export async function startAccountSignIn(
   const anonKey = SUPABASE_ANON_KEY
   if (!baseUrl || !anonKey) {
     throw new Error('Collie account sign-in is not configured for this build yet.')
+  }
+  // Check before requesting a one-time email. A previous failed probe may
+  // predate the user unlocking their keyring.
+  resetSecureStorageCache()
+  if (!secureStorageAvailable()) {
+    throw new Error(`Collie needs secure storage to sign you in. ${storageRecovery()}`)
   }
   const startedAt = revision
   const timeoutMs = options.timeoutMs ?? SIGN_IN_TIMEOUT_MS
@@ -579,14 +596,9 @@ async function exchangeAccountCode(
   const account = await verifySession(session)
   signal?.throwIfAborted()
   if (startedAt !== revision) throw new Error('Sign-in was closed.')
+  resetSecureStorageCache()
   if (!saveAccountSession(session)) {
-    throw new Error(
-      "Your sign-in is secure — Collie never stores it as plain text. This " +
-        "computer couldn't save it, so you'll sign in again next time you open " +
-        "Collie. To make saving work next time: unlock your Mac's Keychain, " +
-        "sign back in to Windows, or restart your computer and sign in " +
-        "normally on Linux."
-    )
+    throw new Error(`Collie could not save your sign-in securely. ${storageRecovery()}`)
   }
   revision += 1
   verification = null

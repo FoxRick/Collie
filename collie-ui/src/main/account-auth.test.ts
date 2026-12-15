@@ -12,6 +12,7 @@ const testState = vi.hoisted(() => {
     userData: '',
     openedUrl: '',
     encryptionAvailable: true,
+    backend: 'gnome_libsecret',
     exchange: null as {
       url: string
       body: Record<string, unknown>
@@ -24,7 +25,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => testState.userData },
   safeStorage: {
     isEncryptionAvailable: () => testState.encryptionAvailable,
-    getSelectedStorageBackend: () => 'gnome_libsecret',
+    getSelectedStorageBackend: () => testState.backend,
     encryptString: (value: string) => Buffer.from(`encrypted:${value}`, 'utf8'),
     decryptString: (value: Buffer) => value.toString('utf8').replace(/^encrypted:/, '')
   },
@@ -67,6 +68,7 @@ beforeEach(() => {
   testState.userData = mkdtempSync(join(tmpdir(), 'collie-auth-'))
   testState.openedUrl = ''
   testState.encryptionAvailable = true
+  testState.backend = 'gnome_libsecret'
   resetSecureStorageCache()
   testState.exchange = null
   fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
@@ -373,9 +375,27 @@ describe('startAccountSignIn', () => {
     await rejection
   })
 
-  it('fails with a clear message when the session cannot be stored securely', async () => {
+  it('checks storage before opening the browser and probes again after unlock', async () => {
     testState.encryptionAvailable = false
-    resetSecureStorageCache() // secureStorageAvailable caches its probe result
+    await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow('secure storage')
+    expect(testState.openedUrl).toBe('')
+    expect(testState.exchange).toBeNull()
+    testState.encryptionAvailable = true
+    await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow("Sign-in didn't finish")
+    expect(testState.openedUrl).toContain('https://heycollie.com/account/desktop#')
+  })
+
+  it.skipIf(process.platform !== 'linux').each(['basic_text', 'unknown'])(
+    'explains how to recover from %s before starting Linux sign-in',
+    async (backend) => {
+      testState.backend = backend
+      await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow('GNOME Keyring or KWallet')
+      expect(testState.openedUrl).toBe('')
+      expect(testState.exchange).toBeNull()
+    }
+  )
+
+  it('fails safely if storage becomes unavailable during browser sign-in', async () => {
     const signInPromise = startAccountSignIn()
     await vi.waitFor(() => {
       expect(testState.openedUrl).toContain('https://heycollie.com/account/desktop#')
@@ -383,9 +403,8 @@ describe('startAccountSignIn', () => {
 
     // Same pattern as the cancellation test — handle the rejection before
     // the callback request can trigger it.
-    const rejection = expect(signInPromise).rejects.toThrow(
-      'Your sign-in is secure — Collie never stores it as plain text.'
-    )
+    testState.encryptionAvailable = false
+    const rejection = expect(signInPromise).rejects.toThrow('could not save your sign-in')
 
     const callbackResponse = await realFetch(
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=exchange-me&state=${openedBrowserState()}`
