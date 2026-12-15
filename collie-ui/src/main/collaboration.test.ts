@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   userData: '',
   calls: [] as Array<{ type: string; payload: Record<string, unknown> }>,
   replies: [] as Array<Response>,
+  snapshot: null as Record<string, unknown> | null,
   archives: [] as Array<Record<string, unknown>>
 }))
 
@@ -40,6 +41,8 @@ vi.mock('./account-auth', () => ({
 vi.mock('./core-client', () => ({
   commandWithCore: (type: string, payload: Record<string, unknown>) => {
     state.calls.push({ type, payload })
+    if (type === 'collaboration_get_cached_bootstrap')
+      return Promise.resolve({ snapshot: state.snapshot })
     if (type === 'collaboration_status')
       return Promise.resolve({
         available: true,
@@ -67,6 +70,7 @@ beforeEach(() => {
   state.account = 'user-a'
   state.calls = []
   state.replies = []
+  state.snapshot = null
   state.archives = []
   state.userData = mkdtempSync(join(tmpdir(), 'collie-collaboration-'))
   global.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -92,6 +96,33 @@ afterEach(() => {
 })
 
 describe('protected collaboration orchestration', () => {
+  it('can retry enrollment and bootstrap when the collaboration RPC is missing', async () => {
+    const { bootstrapCollaboration } = await import('./collaboration')
+    const missing = () => new Response(JSON.stringify({
+      code: 'PGRST202',
+      message: 'Could not find the function public.collaboration_command(p_command, p_payload) in the schema cache'
+    }), { status: 404 })
+    vi.mocked(global.fetch).mockResolvedValueOnce(missing())
+    await expect(bootstrapCollaboration()).resolves.toEqual({ feature_enabled: false })
+    state.replies.push(missing())
+    await expect(bootstrapCollaboration()).resolves.toEqual({ feature_enabled: false })
+    await expect(bootstrapCollaboration()).resolves.toMatchObject({ account: { id: 'user-a' } })
+  })
+
+  it('keeps cached sessions and hides schema details when bootstrap is unavailable', async () => {
+    const { bootstrapCollaboration } = await import('./collaboration')
+    state.snapshot = { sessions: [{ id: 'existing' }] }
+    state.replies.push(
+      new Response(JSON.stringify({ code: 'PGRST202', message: 'schema cache' }), {
+        status: 404
+      })
+    )
+    await expect(bootstrapCollaboration()).resolves.toEqual({
+      ...state.snapshot,
+      sync_error: expect.stringContaining('Shared conversations are unavailable')
+    })
+  })
+
   it('normalizes bootstrap IDs and puts the main-only capability on every core call', async () => {
     state.replies.push(
       new Response(
