@@ -21,6 +21,14 @@ link in the browser on the same computer. Then return to Collie and connect a
 model if needed. A verified saved session skips the browser step. The same
 sign-in requirement applies to updates from versions with guest access.
 
+Collie checks secure storage before opening the browser and again before
+saving the session. On Linux, unlock GNOME Keyring or KWallet and retry.
+If the desktop session did not select a keyring, quit Collie and reopen
+it from the desktop. For a Linux launcher without desktop detection, pass
+`--password-store=gnome-libsecret` when the existing keyring is GNOME
+Keyring. Keep the existing keyring and its contents intact. Collie refuses
+basic text and unknown backends.
+
 Chats, settings, and model connections use the existing local profile after
 sign-in. Optional backup still uses the controls in Settings.
 
