@@ -82,14 +82,23 @@ export default function TemporaryChat({ onClose }: { onClose: () => void }): Rea
       {busy && <p className="whitespace-pre-wrap">{stream || 'Thinking…'}</p>}
     </div>
     {error && <p role="alert">{error}</p>}
-    <form onSubmit={(event) => { event.preventDefault(); void send() }} className="flex gap-3">
-      <textarea aria-label="Temporary message" value={draft} maxLength={100000}
-        onChange={(event) => setDraft(event.target.value)} className="min-w-0 flex-1 p-3" />
+    <form onSubmit={(event) => { event.preventDefault(); void send() }} className="flex items-end gap-3">
+      <textarea aria-label="Temporary message" aria-describedby="temporary-chat-hint"
+        value={draft} maxLength={100000} rows={2}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229) return
+          event.preventDefault()
+          if (!event.repeat) void send()
+        }}
+        className="min-w-0 flex-1 resize-y rounded-xl border border-[var(--collie-text-muted)] bg-[var(--collie-surface)] p-3 focus-visible:outline-2 focus-visible:outline-offset-2" />
       {busy ? <button type="button" onClick={() => {
         void collieClient.command('temporary_stop', { session_id: session.current })
           .then(() => { setBusy(false); setStream('') })
           .catch(() => setError("I couldn't stop that reply. Close this chat to forget it."))
-      }}>Stop</button> : <button type="submit" disabled={!ready || !draft.trim()}>Send</button>}
+      }} className="primary-button">Stop</button> : <button type="submit" className="primary-button" disabled={!ready || !draft.trim()}>Send</button>}
     </form>
+    <p id="temporary-chat-hint" className="mt-2 text-xs">Enter to send · Shift+Enter for a new line</p>
   </main>
 }
