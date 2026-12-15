@@ -220,6 +220,12 @@ function normalize(value: unknown): unknown {
   return result
 }
 
+class CollaborationUnavailable extends Error {
+  constructor() {
+    super('Shared conversations are unavailable right now. Please try again later.')
+  }
+}
+
 export async function collaborationBackend(
   command: string,
   payload: Record<string, unknown>,
@@ -245,6 +251,7 @@ export async function collaborationBackend(
   if (!response.ok) {
     const detail =
       body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+    if (detail.code === 'PGRST202') throw new CollaborationUnavailable()
     throw new Error(
       typeof detail.message === 'string'
         ? detail.message
@@ -301,6 +308,16 @@ async function identity(cloudRequired = true): Promise<LocalIdentity> {
 export async function bootstrapCollaboration(): Promise<
   Record<string, unknown>
 > {
+  // Device enrollment also calls the RPC, before local cache access is safe.
+  try {
+    return await loadCollaborationWorkspace()
+  } catch (error) {
+    if (error instanceof CollaborationUnavailable) return { feature_enabled: false }
+    throw error
+  }
+}
+
+async function loadCollaborationWorkspace(): Promise<Record<string, unknown>> {
   const account = await identity(false)
   try {
     const result = normalize(
