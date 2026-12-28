@@ -571,6 +571,39 @@ button {
   text-transform: uppercase;
 }
 
+/* Keep the footer reachable when the fixed navigation would consume the
+   entire chat list. Short windows use a single scroll area for both. */
+.sidebar-navigation {
+  display: contents;
+}
+
+@media (max-height: 760px) {
+  .sidebar-navigation {
+    scroll-padding-top: 44px;
+    display: block;
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+  }
+
+  .sidebar-navigation .sidebar-context-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--collie-sidebar-bg);
+  }
+
+  .sidebar-navigation .sidebar-conversation-nav {
+    overflow: visible;
+  }
+}
+
+/* Reserve room below the sticky row when translated actions wrap. */
+@media (max-height: 600px) {
+  .sidebar .brand-lockup { padding-block: 8px; }
+  .sidebar .sidebar-footer-row { padding-block: 5px; }
+}
+
 .sidebar-primary {
   display: grid;
   gap: 4px;
