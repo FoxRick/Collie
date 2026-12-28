@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +54,25 @@ async function click(label: string): Promise<void> {
 }
 
 describe('required account onboarding', () => {
+  it('keeps the sign-in label readable against the shared amber palette', async () => {
+    await render()
+    const button = container.querySelector('button')!
+    expect(button.style.color).toBe('var(--collie-btn-primary-text)')
+    const css = readFileSync('src/renderer/src/styles/globals.css', 'utf8')
+    const luminance = (token: string): number => {
+      const hex = css.match(new RegExp('--collie-' + token + ': #([0-9a-f]{6});', 'i'))![1]
+      return [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
+        const channel = parseInt(hex.slice(index * 2, index * 2 + 2), 16) / 255
+        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        return sum + weight * linear
+      }, 0)
+    }
+    for (const background of ['amber', 'btn-primary-hover']) {
+      const ratio = (luminance(background) + 0.05) / (luminance('btn-primary-text') + 0.05)
+      expect(ratio).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
   it('opens for an existing desktop session without browser sign-in', async () => {
     desktopAccess.mockResolvedValue(true)
     await render()
