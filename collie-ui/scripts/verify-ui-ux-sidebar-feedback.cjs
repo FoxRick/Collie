@@ -444,6 +444,22 @@ async function main() {
   await clickButtonText('Settings')
   const settingsTabs = await evaluate(`Array.from(document.querySelectorAll('.settings-nav-item')).map((item) => item.textContent.trim()).filter(Boolean)`)
   record('Settings lists its tabs', settingsTabs.length >= 8, settingsTabs)
+  await setWindowSize(760, 490)
+  const compactSettings = await evaluate(`(() => {
+    const root = document.documentElement
+    const previous = root.dataset.fontScale
+    try {
+      root.dataset.fontScale = 'largest'
+      return Array.from(document.querySelectorAll('.settings-nav, .settings-nav-heading h1, .settings-nav-label, .settings-nav-item'))
+        .filter((item) => item.scrollWidth > item.clientWidth + 1)
+        .map((item) => item.className)
+    } finally {
+      if (previous === undefined) delete root.dataset.fontScale
+      else root.dataset.fontScale = previous
+    }
+  })()`)
+  record('compact Settings fits the largest text size', compactSettings.length === 0, compactSettings)
+  await setWindowSize(1120, 780)
   const settingsAudit = {}
   for (const tab of settingsTabs) {
     try {
