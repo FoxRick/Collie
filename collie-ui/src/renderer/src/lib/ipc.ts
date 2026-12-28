@@ -2,6 +2,7 @@
  * CollieClient — typed client for the Python core's WebSocket IPC.
  * Auto-reconnects; commands fail closed while the core is unavailable.
  */
+import type { UsageDashboard } from '../../../shared/usage'
 import type {
   ConnectorDefinitionInput,
   ConnectorDefinitionValidation,
@@ -996,6 +997,10 @@ export class CollieClient {
     recent_agents: ActiveAgent[]
   }> {
     return this.command('get_subagent_activity', {}, timeoutMs)
+  }
+
+  getUsageDashboard(): Promise<UsageDashboard> {
+    return this.command('get_usage_dashboard')
   }
 
   getSettings(): Promise<{ settings: Record<string, unknown> }> {

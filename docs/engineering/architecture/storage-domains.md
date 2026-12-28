@@ -115,3 +115,17 @@ share `_write_immediate` transaction semantics and the run-task revision
 helpers, so they are one transactional cluster, not several domains. Splitting
 them is a separate, riskier job: it changes how run state is written, which is
 exactly the code that must not regress.
+
+## Local usage counters
+
+Schema v18 adds `usage_hourly` to ProvidersDomain. New turns increment one
+provider and local hour, keyed by the hour start as Unix seconds. The existing
+`usage` table stays read-only for historical daily UTC totals. Read both
+sources once per report and never backfill one from the other. Provider
+deletion cascades to hourly rows. Both sets of counters stay outside cloud
+backup and install metrics.
+
+Use the desktop timezone at core startup and convert each start instant for
+display. A change of zone can move a bucket across a calendar boundary.
+Fractional offset changes can only be resolved to the recorded hour start
+because individual message times are not stored in these counters.

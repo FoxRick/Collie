@@ -189,6 +189,10 @@ Electron owns OS integration and protected secret storage. Python owns agent
 behavior, durable product state, tool execution, and central permission
 evaluation. The renderer must not receive decrypted long-lived secrets.
 
+The [Settings usage dashboard](product/features/usage-dashboard.md) reads
+local chat counters through `get_usage_dashboard` from `ProvidersDomain`.
+It is separate from install reporting.
+
 Packaged desktop product metrics use content-free daily counters in local
 SQLite, read through `get_product_metrics` by Electron and uploaded alongside
 install presence. Owner reporting lives in `tools/weekly_product_metrics.py`;

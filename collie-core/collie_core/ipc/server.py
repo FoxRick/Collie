@@ -714,6 +714,10 @@ class CollieIPCServer(
             raise ValueError("That shopping item is no longer on your list.")
         return {"item_id": item_id, "checked": checked}
 
+    async def _cmd_get_usage_dashboard(self, connection: ServerConnection, frame: dict) -> dict:
+        """Return local aggregate counts only, independent of install reporting."""
+        return await asyncio.to_thread(self.db.usage_dashboard)
+
     async def _cmd_get_product_metrics(self, connection: ServerConnection, frame: dict) -> dict:
         """Only aggregate counts cross the main-process telemetry boundary."""
         return await asyncio.to_thread(self.db.product_metrics)

@@ -164,3 +164,7 @@ as planned." — never "An error occurred while processing your request."
 Cross-chat recall and independent handoffs belong in `collie_core/cross_session.py`;
 keep them restricted to committed persisted personal chats and use normal IPC chat
 execution for targets. Shared and temporary session data must stay excluded.
+
+Keep `get_usage_dashboard` aggregate-only. The local usage counters belong
+to ProvidersDomain and must remain separate from install reporting and cloud
+backup. See [usage scope](../docs/product/features/usage-dashboard.md).

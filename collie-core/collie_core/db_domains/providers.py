@@ -7,18 +7,52 @@ the single public interface for storage, so call sites keep using
 ``_write_immediate``, ``_row``, ``_rows``, ``_local_today``) and never on another
 domain.
 
-Tables owned here: ``providers``, ``usage`` and the product metric tables.
+Tables owned here: ``providers``, ``usage``, ``usage_hourly`` and the product metric tables.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from collie_core.db_primitives import new_id, utc_now
+from collie_core.db_primitives import utc_now
+
+
+def _usage_zone() -> ZoneInfo | None:
+    """Use Electron's IANA zone, falling back to the OS at each instant."""
+    name = os.environ.get("COLLIE_TIMEZONE") or os.environ.get("TZ")
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    return None
+
+
+def _usage_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _bucket(start: datetime) -> dict[str, Any]:
+    return {
+        "start": start.isoformat(),
+        "messages": 0,
+        "tokens": 0,
+        "incomplete": False,
+        "legacy": False,
+    }
+
+
+def _add_usage(bucket: dict[str, Any], row: dict[str, Any]) -> None:
+    bucket["messages"] += row["message_count"]
+    bucket["tokens"] += row["token_count"]
+    bucket["legacy"] |= row["date"] is not None
+    bucket["incomplete"] |= bool(row["incomplete"])
 
 
 class ProvidersDomain:
@@ -218,35 +252,141 @@ class ProvidersDomain:
             conn.execute("DELETE FROM usage WHERE provider_id = ?", (provider_id,))
             conn.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
 
-    def record_usage(self, provider_id: str, *, messages: int = 1, tokens: int = 0) -> None:
-        day = datetime.now(UTC).strftime("%Y-%m-%d")
+    def record_usage(
+        self,
+        provider_id: str,
+        *,
+        messages: int = 1,
+        tokens: int | None = None,
+        incomplete: bool = False,
+    ) -> None:
+        # Floor in local time (including fractional offsets), then store the
+        # instant so the two fall-back hours have distinct keys.
+        hour = _usage_now().astimezone(_usage_zone()).replace(minute=0, second=0, microsecond=0)
         with self._write() as conn:
             conn.execute(
-                "INSERT INTO usage (id, provider_id, date, message_count, token_count) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(provider_id, date) DO UPDATE SET "
-                "message_count = usage.message_count + excluded.message_count, "
-                "token_count = usage.token_count + excluded.token_count",
-                (new_id(), provider_id, day, messages, tokens),
+                "INSERT INTO usage_hourly "
+                "(hour_start, provider_id, message_count, token_count, incomplete) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(hour_start, provider_id) DO UPDATE SET "
+                "message_count = message_count + excluded.message_count, "
+                "token_count = token_count + excluded.token_count, "
+                "incomplete = MAX(incomplete, excluded.incomplete)",
+                (
+                    int(hour.timestamp()),
+                    provider_id,
+                    messages,
+                    tokens or 0,
+                    int(incomplete or tokens is None),
+                ),
             )
 
+    def _usage_rows(
+        self,
+        first: datetime,
+        now: datetime,
+        provider_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        # Only one table ever receives each turn. A legacy row has a UTC date
+        # but no instant and no indication of provider token completeness.
+        return self._rows(
+            "SELECT hour_start, NULL AS date, message_count, token_count, incomplete "
+            "FROM usage_hourly WHERE hour_start BETWEEN ? AND ? "
+            "AND (? IS NULL OR provider_id = ?) UNION ALL "
+            "SELECT NULL, date, message_count, token_count, 1 FROM usage "
+            "WHERE date BETWEEN ? AND ? AND (? IS NULL OR provider_id = ?)",
+            (
+                first.timestamp(),
+                now.timestamp(),
+                provider_id,
+                provider_id,
+                first.date().isoformat(),
+                max(now.date(), now.astimezone(UTC).date()).isoformat(),
+                provider_id,
+                provider_id,
+            ),
+        )
+
     def usage_this_month(self, provider_id: str | None = None) -> dict[str, int]:
-        month_prefix = datetime.now(UTC).strftime("%Y-%m") + "%"
-        if provider_id:
-            rows = self._rows(
-                "SELECT COALESCE(SUM(message_count),0) AS messages, "
-                "COALESCE(SUM(token_count),0) AS tokens FROM usage "
-                "WHERE date LIKE ? AND provider_id = ?",
-                (month_prefix, provider_id),
-            )
-        else:
-            rows = self._rows(
-                "SELECT COALESCE(SUM(message_count),0) AS messages, "
-                "COALESCE(SUM(token_count),0) AS tokens FROM usage WHERE date LIKE ?",
-                (month_prefix,),
-            )
-        row = rows[0] if rows else {"messages": 0, "tokens": 0}
-        return {"messages": int(row["messages"]), "tokens": int(row["tokens"])}
+        zone = _usage_zone()
+        now = _usage_now().astimezone(zone)
+        first = datetime(now.year, now.month, 1, tzinfo=zone).astimezone(zone)
+        total = _bucket(first)
+        for row in self._usage_rows(first, now, provider_id):
+            if not row["date"] or row["date"][:7] == now.strftime("%Y-%m"):
+                _add_usage(total, row)
+        return {"messages": total["messages"], "tokens": total["tokens"]}
+
+    def usage_dashboard(self) -> dict[str, Any]:
+        zone = _usage_zone()
+        now = _usage_now().astimezone(zone)
+        today = now.date()
+        monday = today - timedelta(days=today.weekday())
+        month = today.replace(day=1)
+        months = [month]
+        for _ in range(11):
+            months.append((months[-1] - timedelta(days=1)).replace(day=1))
+
+        def midnight(day: date) -> datetime:
+            return datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(zone)
+
+        # Walk elapsed hours on the UTC timeline and calendar periods by date.
+        # A spring transition skips an hour; a fall transition repeats its label.
+        end = now.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+        hourly = {
+            instant: _bucket(instant.astimezone(zone))
+            for instant in (end - timedelta(hours=i) for i in range(23, -1, -1))
+        }
+        daily = {
+            day: _bucket(midnight(day))
+            for day in (today - timedelta(days=i) for i in range(6, -1, -1))
+        }
+        weekly = {
+            day: _bucket(midnight(day))
+            for day in (monday - timedelta(weeks=i) for i in range(7, -1, -1))
+        }
+        monthly = {day: _bucket(midnight(day)) for day in reversed(months)}
+        legacy_dates = set()
+        for row in self._usage_rows(midnight(months[-1]), now):
+            if row["date"]:
+                day = date.fromisoformat(row["date"])
+                legacy_dates.add(day)
+                # West of UTC, a historical UTC day may already be tomorrow.
+                # Keep its actual label even across week and month boundaries.
+                if day > today and day not in daily:
+                    daily[day] = _bucket(midnight(day))
+                    if day.weekday() == 0:
+                        weekly[day] = _bucket(midnight(day))
+                    if day.day == 1:
+                        monthly[day] = _bucket(midnight(day))
+            else:
+                instant = datetime.fromtimestamp(row["hour_start"], UTC)
+                day = instant.astimezone(zone).date()
+                # Travel or fractional DST changes can shift the hour grid.
+                # Classify by the recorded start; finer timestamps are private.
+                hour = instant - (instant - end) % timedelta(hours=1)
+                if hour in hourly:
+                    _add_usage(hourly[hour], row)
+
+            if day in daily:
+                _add_usage(daily[day], row)
+            week = day - timedelta(days=day.weekday())
+            if week in weekly:
+                _add_usage(weekly[week], row)
+            _add_usage(monthly[day.replace(day=1)], row)
+
+        # Mark gaps without assigning any historical count to an hour. A
+        # fractional-offset hour can intersect two UTC dates.
+        for instant, bucket in hourly.items():
+            last = instant + timedelta(hours=1) - timedelta(seconds=1)
+            bucket["legacy"] = instant.date() in legacy_dates or last.date() in legacy_dates
+
+        return {
+            "hourly": list(hourly.values()),
+            "daily": list(daily.values()),
+            "weekly": list(weekly.values()),
+            "monthly": list(monthly.values()),
+            "has_legacy": bool(legacy_dates),
+        }
 
     def _increment_product_metrics(
         self,
