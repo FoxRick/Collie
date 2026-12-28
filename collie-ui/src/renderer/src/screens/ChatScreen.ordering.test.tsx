@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachmentDraft, CollieEvent, CollieMessage, TaskState } from '../lib/ipc'
 
 interface ChatInputProps {
+  text: string
+  setText: (value: string) => void
+  attachments: AttachmentDraft[]
+  setAttachments: (value: AttachmentDraft[]) => void
   onStop: () => void
   busy: boolean
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
@@ -54,7 +58,15 @@ const hooks = vi.hoisted(() => {
 })
 
 vi.mock('../lib/ipc', () => ({ collieClient: hooks.client }))
-vi.mock('../components/Sidebar', () => ({ default: () => <aside /> }))
+vi.mock('../components/Sidebar', () => ({
+  default: ({ onTemporaryChat }: { onTemporaryChat: () => void }) => (
+    <button data-temporary onClick={onTemporaryChat} />
+  )
+}))
+vi.mock('../components/TemporaryChat', () => ({
+  default: ({ onClose }: { onClose: () => void }) => <button data-close onClick={onClose} />
+}))
+vi.mock('./SharedWorkspace', () => ({ default: () => <aside data-shared /> }))
 vi.mock('../components/ChatInput', () => ({
   default: (props: ChatInputProps) => {
     hooks.captureChatInput(props)
@@ -64,10 +76,6 @@ vi.mock('../components/ChatInput', () => ({
 vi.mock('../components/CollieFace', () => ({ default: () => <span /> }))
 vi.mock('../components/InteractiveColliePortrait', () => ({ default: () => <aside /> }))
 vi.mock('../components/approvals/ApprovalSheet', () => ({ default: () => <div data-approval-sheet /> }))
-vi.mock('../components/tasks/TaskProgress', () => ({
-  default: () => null,
-  isTaskTerminal: () => false
-}))
 vi.mock('../components/plans/planChange', () => ({
   PLAN_CHANGE_REQUEST_EVENT: 'collie:change-plan',
   publishPlanChangeResult: vi.fn()
@@ -263,6 +271,140 @@ describe('ChatScreen paced assistant completion order', () => {
     expect(accepted).toBe(false)
     expect(container.querySelector('ol')?.dataset.streaming).toBe('false')
     expect(container.textContent).toContain(message)
+  })
+
+  describe('Save as skill', () => {
+    const pill = (): HTMLButtonElement | null => container.querySelector('.save-skill-pill button')
+    const emit = async (msg: CollieMessage): Promise<void> => {
+      await act(async () => {
+        hooks.listener()({ type: 'message', conversation_id: msg.conversation_id, message: msg })
+      })
+    }
+    const completed = {
+      ...message('answer', 'assistant', 'Private result'),
+      task_state: {
+        id: 'task', source: 'checklist', revision: 2, status: 'completed',
+        title: 'Private title', completed_count: 2, total_count: 2, steps: []
+      }
+    } satisfies CollieMessage
+
+    beforeEach(async () => {
+      await emit(message('request', 'user', 'Private input'))
+    })
+
+    it('prepares one generic, editable command without sending or replaying it', async () => {
+      const compose = vi.fn()
+      window.addEventListener('collie:compose-command', compose, { once: true })
+      await emit(completed)
+      expect(pill()?.textContent).toBe('Save as skill')
+      act(() => pill()!.click())
+      const request = compose.mock.calls[0][0].detail
+      expect(request).toMatch(/^\/create-skill /)
+      expect(request).not.toContain('Private')
+      expect(hooks.client.chat).not.toHaveBeenCalled()
+      await emit({ ...completed, id: 'replay' })
+      expect(pill()).toBeNull()
+    })
+
+    it('pauses dismissal on hover and expires after six seconds away', async () => {
+      await emit(completed)
+      act(() => pill()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+      act(() => vi.advanceTimersByTime(7000))
+      expect(pill()).toBeTruthy()
+      act(() => pill()!.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })))
+      act(() => vi.advanceTimersByTime(6000))
+      expect(pill()).toBeNull()
+    })
+
+    it('allows explicit dismissal for a completed plan', async () => {
+      await emit({ ...completed, task_state: { ...completed.task_state, source: 'plan_run' } })
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss skill suggestion"]')!.click())
+      expect(pill()).toBeNull()
+    })
+
+    it('ignores unrelated replies, background completions and unsuccessful tasks', async () => {
+      await emit(message('plain', 'assistant', 'Hello'))
+      expect(pill()).toBeNull()
+      await emit({ ...completed, conversation_id: 'elsewhere' })
+      expect(pill()).toBeNull()
+      for (const status of ['active', 'cancelled', 'failed', 'blocked', 'stopped']) {
+        await emit({ ...completed, task_state: { ...completed.task_state, status } })
+        expect(pill()).toBeNull()
+      }
+    })
+
+    it('leaves drafts and attachments alone and never resurfaces a skipped offer', async () => {
+      const attachment = { name: 'draft', mime: 'text/plain', size: 1, data_url: 'data:,' }
+      act(() => hooks.chatInput().setText('existing draft'))
+      await emit(completed)
+      expect(pill()).toBeNull()
+      expect(hooks.chatInput().text).toBe('existing draft')
+      act(() => {
+        hooks.chatInput().setText('')
+        hooks.chatInput().setAttachments([attachment])
+      })
+      await emit({ ...completed, task_state: { ...completed.task_state, id: 'next' } })
+      expect(pill()).toBeNull()
+      expect(hooks.chatInput().attachments).toEqual([attachment])
+      act(() => hooks.chatInput().setAttachments([]))
+      expect(pill()).toBeNull()
+    })
+
+    it('never carries a background completion out of temporary chat', async () => {
+      act(() => container.querySelector<HTMLButtonElement>('[data-temporary]')!.click())
+      await emit(completed)
+      expect(pill()).toBeNull()
+      act(() => container.querySelector<HTMLButtonElement>('[data-close]')!.click())
+      expect(pill()).toBeNull()
+    })
+
+    it('never carries a background completion out of a shared workspace', async () => {
+      const render = (activeView: 'chat' | 'shared'): void =>
+        root.render(<ChatScreen activeView={activeView} onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+      await act(async () => render('shared'))
+      expect(container.querySelector('[data-shared]')).toBeTruthy()
+      await emit(completed)
+      expect(pill()).toBeNull()
+      await act(async () => render('chat'))
+      expect(pill()).toBeNull()
+    })
+
+    it('starts the timer only after late thinking and agent updates settle', async () => {
+      const thinking = (state: string): void => hooks.listener()({
+        type: 'thinking', conversation_id: conversationId, state, phrase: '', pet_animation: 'working'
+      })
+      await act(async () => thinking('buddy'))
+      hooks.client.getStatus.mockResolvedValue({
+        active_agents: [{ id: 'helper', conversation_id: conversationId, phase: 'working', name: 'Helper' }]
+      })
+      await emit(completed)
+      expect(pill()).toBeNull()
+      await act(async () => thinking('done'))
+      expect(pill()).toBeNull()
+      await act(async () => vi.advanceTimersByTimeAsync(7200))
+      hooks.client.getStatus.mockResolvedValue({})
+      await act(async () => vi.advanceTimersByTimeAsync(1200))
+      expect(pill()).toBeTruthy()
+      act(() => vi.advanceTimersByTime(6000))
+      expect(pill()).toBeNull()
+    })
+
+    it('waits for the committed answer and clears on core restart', async () => {
+      await act(async () => hooks.listener()({
+        type: 'task_state', conversation_id: conversationId, task: completed.task_state
+      }))
+      expect(pill()).toBeNull()
+      await emit(completed)
+      expect(pill()).toBeTruthy()
+      await act(async () => hooks.listener()({ type: 'ready', protocol: 1, phrase: 'Ready' }))
+      expect(pill()).toBeNull()
+    })
+
+    it('does not prompt recursively after a skill request', async () => {
+      await emit(message('create', 'user', '/create-skill Make a workflow'))
+      await emit(completed)
+      expect(pill()).toBeNull()
+    })
   })
 
   it('passes active task progress into the chat input window', async () => {

@@ -1897,11 +1897,9 @@ button {
   box-shadow: var(--shadow-md);
 }
 
-/* Remember pill — the quiet "I'll remember that." whisper. Anchored to the
-   top of the composer row so it always floats ABOVE the input box — never
-   covering what the user is typing — without moving layout, and never
-   intercepts clicks. */
-.remember-pill {
+/* Stack notices above the composer without moving it. Only the skill
+   controls accept pointer input. */
+.composer-pills {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 50%;
@@ -1909,9 +1907,37 @@ button {
   transform: translateX(-50%);
   pointer-events: none;
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  max-width: min(88%, 440px);
+  width: min(88%, 440px);
+}
+
+.save-skill-pill.remember-pill {
+  pointer-events: auto;
+  padding: 3px 6px;
+  gap: 0;
+}
+
+.save-skill-pill button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.save-skill-pill button:hover,
+.save-skill-pill button:focus-visible {
+  background: var(--paper-deep);
+}
+
+.remember-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
   padding: 7px 14px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1926,11 +1952,11 @@ button {
 @keyframes remember-pill-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 6px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translateY(0);
   }
 }
 
