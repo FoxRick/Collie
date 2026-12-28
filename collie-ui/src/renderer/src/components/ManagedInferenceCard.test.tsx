@@ -42,3 +42,37 @@ it('exhausted allowances cannot activate a fallback',async()=>{
   expect(host.querySelector('button')!.disabled).toBe(true)
   expect(api.useInference).not.toHaveBeenCalled()
 })
+
+it('clears stale allowance and activation on refresh failure and recovers on retry', async () => {
+  const { api } = await render()
+  const [activate, refresh] = host.querySelectorAll('button')
+  api.inferenceStatus.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => refresh.click())
+  expect(host.textContent).toContain('Collie AI is unavailable')
+  expect(host.textContent).not.toContain('Checking included AI')
+  expect(host.textContent).not.toContain('10 of 20')
+  expect(activate.disabled).toBe(true)
+  await act(async () => activate.click())
+  expect(api.useInference).not.toHaveBeenCalled()
+
+  await act(async () => refresh.click())
+  expect(host.textContent).not.toContain('unavailable')
+  expect(host.textContent).toContain('10 of 20')
+  expect(activate.disabled).toBe(false)
+})
+
+it('disables refresh and activation while the new allowance is pending', async () => {
+  const { api } = await render()
+  const [activate, refresh] = host.querySelectorAll('button')
+  let finish!: (value: typeof status) => void
+  api.inferenceStatus.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+  await act(async () => refresh.click())
+  expect(host.textContent).toContain('Checking included AI')
+  expect(host.textContent).not.toContain('10 of 20')
+  expect(activate.disabled).toBe(true)
+  expect(refresh.disabled).toBe(true)
+  await act(async () => finish({ ...status, available: false, remaining: 0 }))
+  expect(host.textContent).toContain('0 of 20')
+  expect(activate.disabled).toBe(true)
+  expect(refresh.disabled).toBe(false)
+})
