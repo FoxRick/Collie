@@ -18,6 +18,7 @@ import {
 import Sidebar from '../components/Sidebar'
 import TemporaryChat from '../components/TemporaryChat'
 import MessageList from '../components/MessageList'
+import SaveSkillPill, { SKILL_REQUEST } from '../components/SaveSkillPill'
 import RememberPill from '../components/RememberPill'
 import BrowserPanel from '../components/BrowserPanel'
 import ComputerPanel from '../components/ComputerPanel'
@@ -151,6 +152,14 @@ export default function ChatScreen({
   const [isTyping, setIsTyping] = useState(false)
   const [draftText, setDraftText] = useState('')
   const [draftAttachments, setDraftAttachments] = useState<AttachmentDraft[]>([])
+  const [skillOffer, setSkillOffer] = useState<string | null>(null)
+  const offeredTasks = useRef(new Set<string>())
+  const dismissSkillOffer = useCallback(() => setSkillOffer(null), [])
+  // An untouched relative request makes sense only in the originating chat.
+  useEffect(() => {
+    setDraftText((text) => text === SKILL_REQUEST ? '' : text)
+  }, [activeId])
+
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(() =>
     localStorage.getItem('collie.executionMode') === 'plan' ? 'plan' : 'execute'
   )
@@ -281,6 +290,7 @@ export default function ChatScreen({
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null) => {
     const token = ++loadTokenRef.current
     setActiveId(id)
+    setSkillOffer(null)
     setStreamText('')
     setStreaming(false)
     setErrorText('')
@@ -416,6 +426,7 @@ export default function ChatScreen({
       const current = activeIdRef.current
       switch (event.type) {
         case 'ready':
+          setSkillOffer(null)
           // The core (re)started: re-sync everything — conversations, status,
           // the open conversation's messages, and any stuck thinking state.
           void refreshConversations()
@@ -485,6 +496,7 @@ export default function ChatScreen({
           const key = event.conversation_id || current
           if (!key) break
           const terminal = ['done', 'idle', 'error'].includes(event.state)
+          if (key === current && event.state === 'error') setSkillOffer(null)
           if (key === current) setStreaming(!terminal)
           setTaskTimings((previous) => {
             const existing = previous[key]
@@ -560,6 +572,20 @@ export default function ChatScreen({
           break
         case 'message': {
           const msg = event.message
+          // Only a live, committed answer can offer a workflow. Progress events
+          // may precede a failure, and history hydration must never replay it.
+          if (current && msg.conversation_id === current) {
+            const task = msg.task_state
+            if (msg.role === 'assistant' && task?.status === 'completed') {
+              const key = JSON.stringify([current, task.source, task.id])
+              if (!offeredTasks.current.has(key)) {
+                offeredTasks.current.add(key)
+                setSkillOffer(msg.id)
+              }
+            } else {
+              setSkillOffer(null)
+            }
+          }
           if (!current) {
             // First message of a fresh chat: adopt the new conversation.
             // Only the user's own echo may adopt a blank view — background
@@ -701,6 +727,21 @@ export default function ChatScreen({
   const activeTask = activeId ? tasksByConversation[activeId] : undefined
   const taskIsActive = activeTask ? !isTaskTerminal(activeTask) : false
   const isWorkActive = streaming || activeThinking !== null || activeAgents.length > 0 || taskIsActive
+  // A committed answer may arrive before thinking and agent status settle.
+  // Keep the offer pending until idle, but discard it if its context changes.
+  const skillOfferRelevant = Boolean(
+    skillOffer && activeView === 'chat' && !temporaryOpen && activeId &&
+    messages.at(-1)?.id === skillOffer && messages.at(-1)?.conversation_id === activeId &&
+    !errorText && !visibleApprovals.length && runtimeStatus.configured !== false &&
+    !draftText && !draftAttachments.length &&
+    !/^\/create-skill(?:\s|$)/i.test(
+      [...messages].reverse().find((message) => message.role === 'user')?.content.trim() ?? ''
+    )
+  )
+  useEffect(() => {
+    if (skillOffer && !skillOfferRelevant) setSkillOffer(null)
+  }, [skillOffer, skillOfferRelevant])
+
   const activeAgentsCount = runtimeStatus.active_agents?.length ?? 0
   const thinkingCount = Object.keys(thinkingMap).length
 
@@ -728,6 +769,7 @@ export default function ChatScreen({
 
   const send = useCallback(
     async (text: string, attachments: AttachmentDraft[]): Promise<boolean> => {
+      setSkillOffer(null)
       setErrorText('')
       setProviderRecovery(false)
       const conversationId = activeIdRef.current
@@ -1006,6 +1048,7 @@ export default function ChatScreen({
   )
 
   const stop = useCallback(async () => {
+    setSkillOffer(null)
     const conversationId = activeIdRef.current
     if (!conversationId) return
     try {
@@ -1196,7 +1239,10 @@ export default function ChatScreen({
             </div>
           )}
           <div className="portrait-composer-layout">
-            <RememberPill conversationId={activeId} />
+            <div className="composer-pills">
+              <RememberPill conversationId={activeId} />
+              {skillOfferRelevant && !isWorkActive && <SaveSkillPill key={skillOffer} onDismiss={dismissSkillOffer} />}
+            </div>
             <InteractiveColliePortrait
               thinking={portraitThinking}
               phrase={portraitThinking?.phrase || 'Ready when you are.'}

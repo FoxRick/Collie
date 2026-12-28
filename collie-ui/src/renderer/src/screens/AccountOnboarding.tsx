@@ -60,8 +60,8 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
         </div>
         <button
           type="button"
-          className="rounded-xl px-5 py-3 font-medium text-white disabled:opacity-50"
-          style={{ background: 'var(--collie-btn-primary-bg)' }}
+          className="rounded-xl px-5 py-3 font-medium disabled:opacity-50"
+          style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
           disabled={allowed === null || busy}
           onClick={() => void signIn()}
         >

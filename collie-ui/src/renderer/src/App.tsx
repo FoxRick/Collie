@@ -156,8 +156,8 @@ function SignedInApp(): React.JSX.Element {
             setScreen('welcome')
             collieClient.connect()
           }}
-          className="rounded-lg px-4 py-2 font-medium text-white transition"
-          style={{ background: 'var(--collie-btn-primary-bg)' }}
+          className="rounded-lg px-4 py-2 font-medium transition"
+          style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
         >
           Try again
         </button>

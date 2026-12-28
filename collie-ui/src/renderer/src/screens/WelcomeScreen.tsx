@@ -710,8 +710,8 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
               <button
                 onClick={() => void saveApiKey()}
                 disabled={busyKey || busyOAuth !== null || (!apiKey.trim() && !isKeylessLocalProvider(provider, baseUrl, protocolForProvider)) || (custom && (!baseUrl.trim() || !model.trim()))}
-                className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-                style={{ background: 'var(--collie-btn-primary-bg)' }}
+                className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+                style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
               >
                 {busyKey ? 'Connecting…' : 'Connect'}
               </button>
@@ -752,8 +752,8 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
                 <button
                   onClick={() => void connectLocal()}
                   disabled={busyLocal}
-                  className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-                  style={{ background: 'var(--collie-btn-primary-bg)' }}
+                  className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+                  style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
                 >
                   {busyLocal ? 'Connecting…' : 'Connect'}
                 </button>
@@ -813,8 +813,8 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
             <button
               onClick={() => void connectSessionOnly()}
               disabled={sessionOnlyBusy}
-              className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-              style={{ background: 'var(--collie-btn-primary-bg)' }}
+              className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+              style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
             >
               {sessionOnlyBusy ? 'Connecting…' : 'Continue for now'}
             </button>
