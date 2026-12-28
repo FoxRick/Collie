@@ -147,6 +147,8 @@ DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
         "set_default_provider",
         "delete_provider",
         "record_usage",
+        "_usage_rows",
+        "usage_dashboard",
         "usage_this_month",
         "_increment_product_metrics",
         "product_metrics",
@@ -216,7 +218,7 @@ OWNED_TABLES: dict[str, frozenset[str]] = {
         }
     ),
     "providers": frozenset(
-        {"providers", "usage", "product_metrics_daily", "product_metrics_source"}
+        {"providers", "usage", "usage_hourly", "product_metrics_daily", "product_metrics_source"}
     ),
     "settings": frozenset({"settings", "profile"}),
 }

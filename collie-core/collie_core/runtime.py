@@ -56,6 +56,7 @@ from collie_core.tools.plans import bind_plans_db
 from collie_core.tools.reminders import bind_reminders_db
 from collie_core.tools.suggest_profile import bind_suggest_workspace
 from collie_core.tools.task_checklists import bind_task_checklists_db
+from nanobot.agent.hook import AgentHook, AgentRunHookContext
 
 
 # A "keyless" custom endpoint (no API key) is only trusted on this machine.
@@ -74,6 +75,23 @@ def _is_loopback_host(host: str | None) -> bool:
 
 
 __all__ = ["CollieRuntime", "main"]
+
+
+class _ChatUsage(AgentHook):
+    """Collect only this chat's usage, including invisible continuation runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tokens = 0
+        self.incomplete = False
+
+    async def after_run(self, context: AgentRunHookContext) -> None:
+        # The runner already sums iterations and retries. Its total_tokens
+        # also includes local estimates when providers omit usage.
+        reported = context.usage.get("provider_tokens", 0)
+        self.tokens += max(0, reported)
+        if reported <= 0 or context.usage.get("estimated_tokens") or context.error:
+            self.incomplete = True
 
 
 class CollieRuntime:
@@ -1632,11 +1650,13 @@ class CollieRuntime:
                 "This is already the new independent chat requested by the user. "
                 "Perform the task here; do not create or request another chat.\n\n" + content
             )
+        usage = _ChatUsage()
         outbound = await self.loop.process_direct(
             content,
             session_key=session_key,
             channel=channel,
             chat_id=target_chat_id,
+            hooks=[usage],
             on_stream=on_stream,
             on_superseded_response=on_superseded_response,
             on_progress=on_progress,
@@ -1669,17 +1689,17 @@ class CollieRuntime:
             ),
         )
         if default_provider:
-            usage = getattr(self.loop, "_last_usage", None) or {}
             try:
                 self.db.record_usage(
                     default_provider["id"],
                     messages=1,
-                    tokens=int(usage.get("total_tokens") or 0),
+                    tokens=usage.tokens or None,
+                    incomplete=usage.incomplete,
                 )
             except Exception:
                 # The provider row may have been deleted mid-turn; never let
                 # usage bookkeeping fail the turn.
-                logger.exception("Failed to record usage for {}", default_provider.get("id"))
+                logger.warning("Could not record chat usage")
         return outbound
 
     async def _run_shared_chat(

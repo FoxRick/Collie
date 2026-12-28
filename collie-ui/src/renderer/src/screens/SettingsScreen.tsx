@@ -45,6 +45,7 @@ import PhoneTab from '../components/settings/PhoneTab'
 import SafetyApprovalsTab from '../components/settings/SafetyApprovalsTab'
 import AccountTab from '../components/settings/AccountTab'
 import ProviderManager from '../components/settings/ProviderManager'
+import UsagePanel from '../components/settings/UsagePanel'
 import AudioInputTab from '../components/settings/AudioInputTab'
 import UpdateTab from '../components/settings/UpdateTab'
 import TabErrorBoundary from '../components/settings/TabErrorBoundary'
@@ -199,13 +200,16 @@ export default function SettingsScreen({
     switch (tab) {
       case 'models':
         return (
-          <ProviderManager
-            status={status}
-            settings={settings}
-            oauth={oauth}
-            onRefresh={refresh}
-            onNotice={setNotice}
-          />
+          <>
+            <ProviderManager
+              status={status}
+              settings={settings}
+              oauth={oauth}
+              onRefresh={refresh}
+              onNotice={setNotice}
+            />
+            <UsagePanel providerIds={status.providers?.map((provider) => provider.id).join(',')} />
+          </>
         )
       case 'appearance':
         return (
