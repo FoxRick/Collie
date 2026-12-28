@@ -573,6 +573,7 @@ button {
 
 @media (max-height: 760px) {
   .sidebar-navigation {
+    scroll-padding-top: 44px;
     display: block;
     min-height: 0;
     flex: 1;
@@ -589,6 +590,12 @@ button {
   .sidebar-navigation .sidebar-conversation-nav {
     overflow: visible;
   }
+}
+
+/* Reserve room below the sticky row when translated actions wrap. */
+@media (max-height: 600px) {
+  .sidebar .brand-lockup { padding-block: 8px; }
+  .sidebar .sidebar-footer-row { padding-block: 5px; }
 }
 
 .sidebar-primary {

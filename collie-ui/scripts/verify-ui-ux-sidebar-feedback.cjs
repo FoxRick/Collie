@@ -486,8 +486,9 @@ async function main() {
     if (navigation) navigation.scrollTop = navigation.scrollHeight
     const rect = list?.getBoundingClientRect()
     const bounds = navigation?.getBoundingClientRect()
+    const context = document.querySelector('.sidebar-context-wrap')?.getBoundingClientRect()
     const visibleListHeight = rect && bounds
-      ? Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top)
+      ? Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top, context?.bottom ?? 0)
       : 0
     return {
       visibleListHeight,
@@ -497,7 +498,7 @@ async function main() {
     }
   })()`)
   record('minimum window size keeps the footer on screen without overflow', compact.footerVisible && !compact.horizontalOverflow, compact)
-  record('compact navigation can scroll to recent chats and projects', compact.visibleListHeight > 0, compact)
+  record('compact navigation can scroll to recent chats and projects', compact.visibleListHeight >= 40, compact)
   const compactShot = await capture('sidebar-compact.png')
   await setWindowSize(1120, 780)
 
