@@ -476,17 +476,28 @@ async function main() {
   })()`)
   record('conversation list does not overlap the footer', overlap && overlap.overlapPx <= 1, overlap)
 
-  await setWindowSize(760, 520)
+  // Native title bars leave less than 520 CSS pixels for the renderer.
+  await setWindowSize(760, 490)
   const compact = await evaluate(`(() => {
     const aside = document.querySelector('aside')
     const footer = document.querySelector('.sidebar-footer')
+    const list = document.querySelector('.sidebar-conversation-nav')
+    const navigation = document.querySelector('.sidebar-navigation')
+    if (navigation) navigation.scrollTop = navigation.scrollHeight
+    const rect = list?.getBoundingClientRect()
+    const bounds = navigation?.getBoundingClientRect()
+    const visibleListHeight = rect && bounds
+      ? Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top)
+      : 0
     return {
+      visibleListHeight,
       asideWidth: aside ? Math.round(aside.getBoundingClientRect().width) : null,
       footerVisible: footer ? footer.getBoundingClientRect().bottom <= innerHeight + 1 : false,
       horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
     }
   })()`)
   record('minimum window size keeps the footer on screen without overflow', compact.footerVisible && !compact.horizontalOverflow, compact)
+  record('compact navigation can scroll to recent chats and projects', compact.visibleListHeight > 0, compact)
   const compactShot = await capture('sidebar-compact.png')
   await setWindowSize(1120, 780)
 

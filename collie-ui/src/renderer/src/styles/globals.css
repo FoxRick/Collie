@@ -565,6 +565,32 @@ button {
   text-transform: uppercase;
 }
 
+/* Keep the footer reachable when the fixed navigation would consume the
+   entire chat list. Short windows use a single scroll area for both. */
+.sidebar-navigation {
+  display: contents;
+}
+
+@media (max-height: 760px) {
+  .sidebar-navigation {
+    display: block;
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+  }
+
+  .sidebar-navigation .sidebar-context-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--collie-sidebar-bg);
+  }
+
+  .sidebar-navigation .sidebar-conversation-nav {
+    overflow: visible;
+  }
+}
+
 .sidebar-primary {
   display: grid;
   gap: 4px;
