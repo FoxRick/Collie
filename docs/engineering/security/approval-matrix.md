@@ -118,7 +118,7 @@ without shell access or arbitrary app launching.
 | Approval cards and task-wide rule validation | [`permissions/broker.py`](../../../collie-core/collie_core/permissions/broker.py), [`ApprovalSheet.tsx`](../../../collie-ui/src/renderer/src/components/approvals/ApprovalSheet.tsx) |
 | Local text-file tool | [`tools/local_files.py`](../../../collie-core/collie_core/tools/local_files.py) |
 | Default-app opener tool | [`tools/open_file.py`](../../../collie-core/collie_core/tools/open_file.py) |
-| File-access scope validation and inheritance | [`nanobot/security/workspace_access.py`](../../../collie-core/nanobot/security/workspace_access.py) |
+| File-access scope validation and inheritance | [`engine/file_access.py`](../../../collie-core/collie_core/engine/file_access.py), [`engine/children.py`](../../../collie-core/collie_core/engine/children.py) |
 | Chat transport and composer controls | [`ipc/server.py`](../../../collie-core/collie_core/ipc/server.py), [`ChatScreen.tsx`](../../../collie-ui/src/renderer/src/screens/ChatScreen.tsx), [`ChatInput.tsx`](../../../collie-ui/src/renderer/src/components/ChatInput.tsx) |
 
 Electron settings and system dialogs have their own explicitly invoked UI flows; they do not become agent authority merely because an approval preset or file scope is selected. Direct UI operations should continue to be audited at the narrow IPC boundary when their behavior changes.
