@@ -67,6 +67,12 @@ jobs:
           cache: pip
           cache-dependency-path: collie-core/pyproject.toml
 
+      - name: Check nanobot import boundary
+        working-directory: tools
+        run: |
+          python -m unittest test_check_engine_boundary test_nanobot_sessions
+          python check_engine_boundary.py
+
       - name: Install core with dev extras
         run: python -m pip install -e ".[dev]"
 
