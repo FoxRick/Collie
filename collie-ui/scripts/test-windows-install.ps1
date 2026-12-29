@@ -68,9 +68,16 @@ Write-Host 'Installing to a custom folder with spaces'
 Invoke-SilentSetup $setup "/S /D=$custom"
 Assert-Installation $custom $true
 Remove-Item -LiteralPath $desktop
-Write-Host 'Applying the same build in update mode, respecting the removed shortcut'
+# Simulate missing files after an interrupted install. A no-op update must fail.
+$archive = "$custom\resources\app.asar"
+$expected = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+Remove-Item -LiteralPath $archive
+Write-Host 'Repairing a partial install in update mode, respecting the removed shortcut'
 Invoke-SilentSetup $setup '/S --updated'
 Assert-Installation $custom $false
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Update did not restore the original application archive.'
+}
 
 # Run the existing offline history, wheel integrity and authenticated IPC checks
 # against the installed files. Only the harness may use the runner's Node.
