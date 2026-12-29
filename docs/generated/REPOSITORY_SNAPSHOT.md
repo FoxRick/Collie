@@ -7,7 +7,7 @@
 | Component | Path | Version |
 | --- | --- | --- |
 | Python core | `collie-core/` | `0.2.2` |
-| Electron desktop | `collie-ui/` | `0.8.0-alpha.2` |
+| Electron desktop | `collie-ui/` | `0.8.0-alpha.1` |
 
 ## Source inventory
 
