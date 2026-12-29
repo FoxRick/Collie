@@ -65,7 +65,7 @@ surface a module depends on is readable instead of implied:
 | --- | --- |
 | collaboration | `_collaboration_store`, `_collaboration_identity_binder`, `_collaboration_run_controller`, `_archive_manager`, `_shared_chat_runner`, `db` |
 | memory | `_memory`, `_dream_runner`, `db` |
-| routines | `_chat_tasks`, `_run_chat_turn`, `broadcast`, `db` |
+| routines | `_turn_busy`, `_track_chat_task`, `_run_chat_turn`, `broadcast`, `db` |
 | providers | `_catalogue`, `_apply_provider_settings`, `_oauth_attempts`, `_oauth_generations`, `_oauth_worker_tasks`, `_send`, `_chat_tasks`, the three `_on_*` provider callbacks, `_on_configure`, `_on_set_api_key`, `_on_delete_api_key`, `db` |
 | connectors | `_service_manager`, `broadcast`, `_reconfigure_quietly`, `db` |
 | files | `_resolve_workspace_path`, `_classify_workspace_artifact`, `_artifact_target`, `_subagent_loader`, `db` |
