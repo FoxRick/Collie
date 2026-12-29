@@ -59,6 +59,7 @@ from loguru import logger
 from websockets.asyncio.server import ServerConnection, serve
 
 from collie_core.db import CollieDB, collie_home
+from collie_core.engine.metadata import engine_info
 from collie_core.ipc.command_support import _bounded_list_limit
 from collie_core.ipc.commands import (
     AgentCommands,
@@ -493,6 +494,7 @@ class CollieIPCServer(
             {
                 "type": "ready",
                 "protocol": 1,
+                "engine": engine_info(),
                 **phrase_for_state("startup"),
             },
         )

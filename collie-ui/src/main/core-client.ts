@@ -25,6 +25,7 @@
 import { coreState, ipcToken, onCoreReady } from './python'
 import { loadSecrets } from './secrets'
 import { canUseRuntime, requireRuntimeAccess } from './runtime-access'
+import { parseEngineInfo } from '../shared/engine'
 
 const CONNECT_TIMEOUT_MS = 5000
 const COMMAND_TIMEOUT_MS = 10_000
@@ -327,6 +328,12 @@ class CoreBroker {
       }
       // Command replies are consumed by the caller — never fanned out, even
       // when no caller is waiting (mirrors the old renderer transport).
+      return
+    }
+    if (type === 'ready' && 'engine' in frame) {
+      const { engine, ...ready } = frame
+      const info = ready.protocol === 1 ? parseEngineInfo(engine) : undefined
+      this.emit(info ? { ...ready, engine: info } : ready)
       return
     }
     this.emit(frame)

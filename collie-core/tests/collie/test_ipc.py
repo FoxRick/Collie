@@ -67,6 +67,12 @@ async def _connect(srv: CollieIPCServer):
     ws = await websockets.connect(f"ws://127.0.0.1:{srv.port}")
     ready = json.loads(await ws.recv())
     assert ready["type"] == "ready"
+    assert ready["protocol"] == 1
+    assert ready["engine"] == {
+        "source": "vendored",
+        "version": "0.2.2",
+        "capabilities": ["temporary_chat", "skills", "subagents"],
+    }
     assert "getting ready" in ready["phrase"]
     return ws
 

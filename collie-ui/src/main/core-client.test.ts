@@ -13,7 +13,7 @@ vi.mock('./secrets', () => ({
 
 import { setRuntimeAccess } from './runtime-access'
 import { coreState, onCoreReady } from './python'
-import { commandWithCore, coreSend, pushStoredSecretsToCore, stopCoreBroker } from './core-client'
+import { commandWithCore, coreSend, onCoreEvent, pushStoredSecretsToCore, stopCoreBroker } from './core-client'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -81,6 +81,40 @@ describe('core startup', () => {
   afterEach(() => {
     stopCoreBroker()
     vi.useRealTimers()
+  })
+
+  it('projects optional engine metadata and preserves legacy ready events', async () => {
+    await coreSend({ type: 'get_status', id: 'hello' })
+    const listener = vi.fn()
+    const unsubscribe = onCoreEvent(listener)
+    const ready = { type: 'ready', protocol: 1, phrase: 'Ready' }
+    const engine = { source: 'vendored', version: '0.2.2', capabilities: ['temporary_chat', 'skills', 'subagents'] }
+    const receive = (frame: object): void => {
+      FakeWebSocket.instances[0].onmessage?.({ data: JSON.stringify(frame) })
+    }
+    try {
+      receive({ ...ready, engine })
+      expect(listener).toHaveBeenLastCalledWith({ ...ready, engine })
+      receive({ ...ready, engine: {
+        source: 'upstream', version: '0.5.1', capabilities: ['skills', 'future_tool', 'skills'],
+        diagnostics: 'private'
+      } })
+      expect(listener).toHaveBeenLastCalledWith({
+        ...ready, engine: { source: 'upstream', version: '0.5.1', capabilities: ['skills'] }
+      })
+      receive(ready)
+      expect(listener).toHaveBeenLastCalledWith(ready)
+      receive({ ...ready, protocol: 2, engine })
+      expect(listener).toHaveBeenLastCalledWith({ ...ready, protocol: 2 })
+      for (const invalid of [null, 'bad', { ...engine, version: 'bad' }, { ...engine, source: 'bad' },
+        { ...engine, capabilities: ['skills', 42] }]) {
+        listener.mockClear()
+        receive({ ...ready, engine: invalid })
+        expect(listener).toHaveBeenCalledExactlyOnceWith(ready)
+      }
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('shares a single connection after the core reports ready', async () => {
