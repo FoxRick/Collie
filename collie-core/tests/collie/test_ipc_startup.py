@@ -66,7 +66,7 @@ def test_windows_reclaim_excludes_current_python_host(monkeypatch):
 
 def test_unconfigured_runtime_skips_agent_and_http_stack(tmp_path):
     # A fresh interpreter avoids imports from pytest collection and other tests.
-    probe = '''
+    probe = """
 import sys
 from collie_core.engine.metadata import upstream_active
 from collie_core.runtime import CollieRuntime
@@ -76,7 +76,7 @@ assert upstream_active()
 assert runtime.loop is None
 unexpected = {"nanobot.agent.runner", "httpx"} & sys.modules.keys()
 assert not unexpected, unexpected
-'''
+"""
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
     for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"):
         env[key] = str(tmp_path)
