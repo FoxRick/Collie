@@ -29,8 +29,13 @@ This filter does not apply to separately staged resources.
 ## Verification
 
 Run `npm test -- scripts/installer.test.ts` from `collie-ui` for configuration
-checks. Before release, test the packaged executable on disposable Windows
-profiles with test accounts and data.
+checks. The [installer build](../../../.github/workflows/installer-build.yml)
+tests silent installation on a disposable GitHub-hosted Windows runner. It
+reapplies the same build in update mode, checks the custom path, shortcut
+choice and synthetic profile files, runs the installed core with developer
+tools off PATH, then uninstalls and reinstalls in the default folder.
+This runner already has developer tools installed. Before release, also test
+on a clean Windows machine with disposable profiles, test accounts and data.
 
 1. Run setup as a standard user. Check for progress without an administrator
    prompt or wizard, both shortcuts and a single automatic launch. Windows

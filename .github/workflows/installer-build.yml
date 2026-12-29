@@ -7,6 +7,7 @@ on:
       - collie-ui/build/**
       - collie-ui/scripts/stage-core.cjs
       - collie-ui/scripts/smoke-packaged-core.cjs
+      - collie-ui/scripts/test-windows-install.ps1
       - collie-ui/scripts/package.cjs
       - collie-ui/scripts/release-check.cjs
       - collie-core/pyproject.toml
@@ -83,13 +84,20 @@ jobs:
         working-directory: collie-ui
         run: npm run stage:core
 
-      - name: Build NSIS installer (assisted wizard)
+      - name: Build one-click NSIS installer
         working-directory: collie-ui
         run: npx electron-builder --win nsis --x64 --publish never
 
       - name: Verify packaged engine and authenticated startup
         working-directory: collie-ui
         run: npm run smoke:packaged-core
+
+      - name: Exercise silent install, update, uninstall and reinstall
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          COLLIE_RUNNER: ${{ runner.environment }}
+        run: ./collie-ui/scripts/test-windows-install.ps1
 
       - name: Rehearse upgrade from published alpha 7.8
         shell: bash
