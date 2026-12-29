@@ -8,6 +8,9 @@ import type { AttachmentDraft, CollieEvent, Conversation } from '../lib/ipc'
 
 interface InputProps {
   workspace: string
+  busy: boolean
+  text: string
+  setText: (text: string) => void
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
 }
 
@@ -271,5 +274,57 @@ describe('ChatScreen starter-conversation opening', () => {
     expect(hooks.client.chat).toHaveBeenLastCalledWith('general', 'General', [], 'execute',
       undefined, { mode: 'selected_folder' })
   })
+
+  it('adopts a new conversation when the first send is acknowledged before its echo', async () => {
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+    })
+    await act(async () => { expect(await hooks.input().onSend('First message', [])).toBe(true) })
+    expect(window.collie.setDesktopMenu).toHaveBeenLastCalledWith({ conversations: [], activeId: 'c-1' })
+  })
+
+  it.each(['send', 'command', 'failed send', 'failed steer'])(
+    'keeps the selected chat and stream after a late %s result', async (result) => {
+      const conversations = ['A', 'B'].map(id => ({
+        ...starterConversation, id, title: 'Chat ' + id, project_path: 'C:/' + id
+      }))
+      hooks.client.listConversations.mockResolvedValue({ conversations })
+      hooks.client.getMessages.mockImplementation(async (id: string) => ({
+        messages: [{ content: 'History ' + id }]
+      }))
+      await act(async () => {
+        root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+      })
+      await act(async () => desktopAction?.({ type: 'open-chat', conversationId: 'A' }))
+      const steering = result === 'failed steer'
+      if (steering) {
+        act(() => hooks.listener()({ type: 'delta', conversation_id: 'A', text: 'In progress' }))
+      }
+      let finish!: () => void
+      const pending = new Promise((resolve, reject) => {
+        finish = () => result.startsWith('failed')
+          ? reject(new Error('Chat A failure'))
+          : resolve({ conversation_id: 'A', command_handled: result === 'command' })
+      })
+      const request = steering ? hooks.client.steerConversation : hooks.client.chat
+      request.mockReturnValueOnce(pending)
+      let accepted!: Promise<boolean>
+      act(() => { accepted = hooks.input().onSend(result === 'command' ? '/status' : 'In A', []) })
+      await act(async () => desktopAction?.({ type: 'open-chat', conversationId: 'B' }))
+      act(() => hooks.input().setText('Draft for B'))
+      act(() => hooks.listener()({ type: 'delta', conversation_id: 'B', text: 'New response' }))
+      expect(hooks.input().busy).toBe(true)
+      await act(async () => {
+        finish()
+        expect(await accepted).toBe(!result.startsWith('failed'))
+      })
+      expect(container.querySelector('h1')?.textContent).toBe('Chat B')
+      expect(container.textContent).toContain('History B')
+      expect(container.textContent).not.toContain('Chat A failure')
+      expect(hooks.input().workspace).toBe('C:/B')
+      expect(hooks.input().busy).toBe(true)
+      expect(hooks.input().text).toBe('Draft for B')
+    }
+  )
 
 })

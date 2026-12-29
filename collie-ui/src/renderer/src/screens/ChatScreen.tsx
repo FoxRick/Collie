@@ -806,10 +806,14 @@ export default function ChatScreen({
       setErrorText('')
       setProviderRecovery(false)
       const conversationId = activeIdRef.current
+      // A first send can acquire its chat ID before the acknowledgement.
+      // Only navigation invalidates this request's right to change the view.
+      const token = loadTokenRef.current
       if (isWorkActive && conversationId) {
         try {
           await collieClient.steerConversation(conversationId, text)
         } catch (error) {
+          if (token !== loadTokenRef.current) return false
           setErrorText(
             error instanceof Error
               ? error.message
@@ -826,10 +830,11 @@ export default function ChatScreen({
       if (runtimeStatus.configured === false && !isLocalCommand) {
         return false
       }
+      const timing = { startedAt: Date.now() }
       if (conversationId) {
         setTaskTimings((previous) => ({
           ...previous,
-          [conversationId]: { startedAt: Date.now() }
+          [conversationId]: timing
         }))
       }
       setPortraitThinking({
@@ -844,14 +849,14 @@ export default function ChatScreen({
       setStreaming(true)
       try {
         const { conversation_id, command_handled } = await collieClient.chat(
-          activeIdRef.current,
+          conversationId,
           text,
           attachments,
           executionMode,
           currentProject || undefined,
           fileAccessScope
         )
-        if (activeIdRef.current !== conversation_id) {
+        if (token === loadTokenRef.current && activeIdRef.current !== conversation_id) {
           if (command_handled) {
             await openConversation(conversation_id)
           } else {
@@ -862,14 +867,16 @@ export default function ChatScreen({
         void refreshConversations()
         return true
       } catch (e) {
-        setStreaming(false)
         if (conversationId) {
           setTaskTimings((previous) => {
+            if (previous[conversationId] !== timing) return previous
             const next = { ...previous }
             delete next[conversationId]
             return next
           })
         }
+        if (token !== loadTokenRef.current) return false
+        setStreaming(false)
         setErrorText(e instanceof Error ? e.message : String(e))
         setPortraitThinking({
           state: 'error',
