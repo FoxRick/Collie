@@ -92,6 +92,7 @@ afterEach(async () => {
 
 async function launch(): Promise<void> {
   await act(async () => root.render(<App />))
+  await act(async () => vi.dynamicImportSettled())
 }
 
 async function click(label: string): Promise<void> {

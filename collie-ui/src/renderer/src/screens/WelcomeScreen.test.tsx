@@ -157,9 +157,11 @@ describe('WelcomeScreen first-run choices', () => {
       apiKey: '', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-model'
     }))
   })
-  it('shows the three choice cards, the help card, and the corrected footer', () => {
+  it('explains provider choice and shows the connection options and help', async () => {
     const { container } = renderWelcome()
+    await act(async () => Promise.resolve())
     const text = container.textContent!
+    expect(text).toContain('Choose which AI to use for chat')
     expect(text).toContain('I have a ChatGPT subscription')
     expect(text).toContain('Use Claude with an API key')
     expect(text).toContain('I have an API key')
@@ -183,12 +185,12 @@ describe('WelcomeScreen first-run choices', () => {
     expect(hooks.client.oauthLogin).not.toHaveBeenCalled()
   })
 
-  it('points the "nothing yet" help at heycollie.com/get-started', () => {
+  it('points the "nothing yet" help at heycollie.com/get-started', async () => {
     const { container } = renderWelcome()
     const card = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.includes("I don't have anything yet")
     )!
-    act(() => card.click())
+    await act(async () => card.click())
     expect(window.collie.openExternal).toHaveBeenCalledWith('https://heycollie.com/get-started')
   })
 })

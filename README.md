@@ -267,6 +267,25 @@ Do not publish an installer from a local `dist` directory: release candidates
 must pass the documented clean-machine and immutable-artifact checks in
 [docs/operations/release/](docs/operations/release/).
 
+### Quick feedback during development
+
+From `collie-ui`, run `npm run test:fast` after setup. It uses the test environment
+in `collie-core/.venv` or falls back to `.venv-next`. It launches the core with a
+disposable profile, checks a streamed reply from a local test provider and
+verifies saved messages after shutdown. It then runs focused UI and packaging
+tests with two workers. No account, live key or installer is required.
+Keep the full suites and packaged checks for release validation.
+
+On Windows with Node 22 or later, run `npm run benchmark:core` against
+`collie-ui/dist/win-unpacked/resources` or set `COLLIE_PACKAGED_RESOURCES`
+to another unpacked resources directory. Use `-- --package-version 0.8.0-alpha.1`
+when measuring that earlier build. Cold means a fresh profile with Windows
+caches untouched. Warm runs reuse it. The JSON report covers the Python
+process through authenticated ping, plus idle CPU and working set. It excludes
+Electron and model response time. Set budgets with `--max-cold-ms`,
+`--max-warm-ms`, `--max-cpu-percent` and `--max-working-set-mib` after the
+npm argument separator. The slowest warm run must meet its budget.
+
 ## Architecture
 
 ```text

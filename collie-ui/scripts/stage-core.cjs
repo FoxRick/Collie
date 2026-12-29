@@ -5,6 +5,7 @@ const {
   filterPortableSitePackage,
   findPortabilityLeaks
 } = require('./packaging-portability.cjs')
+const { isWindowsDevelopmentFile } = require('./windows-python-size.cjs')
 
 const uiRoot = resolve(__dirname, '..')
 const repositoryRoot = resolve(uiRoot, '..')
@@ -151,7 +152,7 @@ function stagePythonWindows(pythonHome) {
         normalized === 'site-packages' ||
         normalized.startsWith('site-packages/')
       )) return false
-      return !isCacheOrBytecode(normalized)
+      return !isCacheOrBytecode(normalized) && !isWindowsDevelopmentFile(directory, normalized)
     })
   }
 

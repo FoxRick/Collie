@@ -424,7 +424,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
           </div>
           <h1 className="mt-3 text-2xl font-semibold">Welcome to Collie</h1>
           <p className="mt-1" style={{ color: 'var(--collie-text-muted)' }}>
-            Your personal AI. With a dog.
+            Choose which AI to use for chat. You can change this in Settings.
           </p>
         </div>
 

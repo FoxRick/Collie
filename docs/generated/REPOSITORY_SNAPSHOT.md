@@ -7,14 +7,14 @@
 | Component | Path | Version |
 | --- | --- | --- |
 | Python core | `collie-core/` | `0.2.2` |
-| Electron desktop | `collie-ui/` | `0.8.0-alpha.1` |
+| Electron desktop | `collie-ui/` | `0.8.0-alpha.2` |
 
 ## Source inventory
 
-- Core Python files: **317**
-- Core Python test files: **121**
+- Core Python files: **318**
+- Core Python test files: **122**
 - Desktop TypeScript/TSX files: **244**
-- Desktop test files: **94**
+- Desktop test files: **97**
 - Active Markdown docs: **60**
 - Archived Markdown docs: **0**
 

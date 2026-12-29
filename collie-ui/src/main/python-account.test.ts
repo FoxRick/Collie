@@ -4,7 +4,7 @@ import { join } from 'path'
 import { configurePreview } from './preview-profile'
 import { EventEmitter } from 'events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { coreState, spawnCore, stopCore } from './python'
+import { coreState, onCoreReady, spawnCore, stopCore } from './python'
 import { runtimeAccountId, setRuntimeAccess } from './runtime-access'
 
 const mocks = vi.hoisted(() => ({
@@ -101,6 +101,37 @@ it.each([
   expect(coreState().error).not.toContain('private-detail')
 })
 
+it('drains a split profile failure after exit before deciding to restart', async () => {
+  setRuntimeAccess({ id: 'owner', expiresAt: Date.now() + 60000 })
+  await spawnCore(true, previewRoot)
+  const child = mocks.spawn.mock.results[0].value
+  child.stdout.emit('data', 'COLLIE_FATAL This profile is already ')
+  child.emit('exit', 1)
+  child.stdout.emit('data', 'open. private-detail')
+  child.emit('close', 1)
+  expect(coreState().error).toContain('Close the other Collie window')
+  expect(coreState().error).not.toContain('private-detail')
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(mocks.spawn).toHaveBeenCalledOnce()
+})
+
+it('never connects the broker to a dead core when flushing trailing output', async () => {
+  setRuntimeAccess({ id: 'owner', expiresAt: Date.now() + 60000 })
+  const ready = vi.fn()
+  const unsubscribe = onCoreReady(ready)
+  try {
+    await spawnCore(true, previewRoot)
+    const child = mocks.spawn.mock.results[0].value
+    child.stdout.emit('data', 'COLLIE_READY {"port":12345}')
+    child.emit('exit', 0)
+    child.emit('close', 0)
+    expect(ready).not.toHaveBeenCalled()
+    expect(coreState()).toMatchObject({ state: 'failed', port: 43123 })
+  } finally {
+    unsubscribe()
+  }
+})
+
 it('never opens a preview core from inherited, invalid or expired identity', async () => {
   await spawnCore(true, previewRoot)
   for (const id of ['', ' ', 'invalid\0id']) {
@@ -118,7 +149,9 @@ it('passes only the verified owner at startup and on automatic restart', async (
   const account = { id: 'verified-owner', expiresAt: Date.now() + 60000, accessToken: 'synthetic-only' }
   setRuntimeAccess(account)
   await spawnCore(true, previewRoot)
-  mocks.spawn.mock.results[0].value.emit('exit', 1)
+  const child = mocks.spawn.mock.results[0].value
+  child.emit('exit', 1)
+  child.emit('close', 1)
   await vi.advanceTimersByTimeAsync(3000)
   expect(mocks.spawn).toHaveBeenCalledTimes(2)
   for (const [, args, options] of mocks.spawn.mock.calls) {
@@ -171,8 +204,26 @@ it('ignores delayed readiness and exit from a previous account after restart', a
 it('drops the pending restart on sign-out', async () => {
   setRuntimeAccess({ id: 'owner', expiresAt: Date.now() + 60000 })
   await spawnCore(true, previewRoot)
-  mocks.spawn.mock.results[0].value.emit('exit', 1)
+  const child = mocks.spawn.mock.results[0].value
+  child.emit('exit', 1)
+  child.emit('close', 1)
   setRuntimeAccess(null)
   await vi.advanceTimersByTimeAsync(3000)
   expect(mocks.spawn).toHaveBeenCalledOnce()
+})
+
+it('restarts once if an inherited pipe stays open and ignores its delayed close', async () => {
+  // Start outside the rolling crash window of the other tests.
+  vi.advanceTimersByTime(6 * 60 * 1000)
+  setRuntimeAccess({ id: 'owner', expiresAt: Date.now() + 60000 })
+  await spawnCore(true, previewRoot)
+  const child = mocks.spawn.mock.results[0].value
+  child.emit('exit', 1)
+  expect(coreState().state).toBe('failed')
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(mocks.spawn).toHaveBeenCalledTimes(2)
+  child.emit('close', 1)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(coreState().state).toBe('starting')
+  expect(mocks.spawn).toHaveBeenCalledTimes(2)
 })

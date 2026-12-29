@@ -73,7 +73,7 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
           <p className="mt-2" style={{ color: 'var(--collie-text-muted)' }}>
             {pilot
               ? 'This pilot uses a separate profile and opens the regular Collie sign-in page. Use a test account. Updates, usage metrics and cloud sync are disabled.'
-              : 'Use your Collie account to unlock the desktop app. You can create an account on heycollie.com in your browser.'}
+              : 'Your browser will open heycollie.com. A Collie account is free.'}
           </p>
         </div>
         <button
@@ -88,7 +88,7 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
         {busy && (
           <>
             <p role="status" className="text-center text-sm">
-              Enter your email in the browser, then open the link on this computer and return to Collie.
+              Enter your email in the browser. Open the link in your inbox on this computer, then return to Collie.
             </p>
             <button
               type="button"
