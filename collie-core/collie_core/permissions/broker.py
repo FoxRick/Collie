@@ -115,7 +115,15 @@ class ApprovalBroker:
         self._pending[request_id] = future
         try:
             if self.broadcaster:
-                await self.broadcaster({"type": "approval_requested", "approval": row})
+                try:
+                    await self.broadcaster({"type": "approval_requested", "approval": row})
+                except Exception:
+                    # No live waiter will remain to consume a later approval.
+                    if any(r["id"] == request_id for r in self.db.list_pending_approvals()):
+                        self.db.resolve_approval_request(request_id, "cancelled")
+                    raise PermissionDeniedError(
+                        "I couldn't deliver the approval request."
+                    ) from None
             resolution = await asyncio.wait_for(future, self.timeout_seconds)
         except asyncio.CancelledError:
             # Conversation cancellation may already have resolved this request.

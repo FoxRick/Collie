@@ -106,7 +106,57 @@ class GovernanceTests(unittest.IsolatedAsyncioTestCase):
                 context=AgentHookContext(1, []),
                 on_settled=settled,
             )
-        return results[0].event["status"]
+        self.last_result = results[0]
+        return self.last_result.event["status"]
+
+    async def test_unexpected_tool_exception_stays_out_of_events_and_model(self):
+        async def fail(**params):
+            raise RuntimeError("RAW_PRIVATE_DIAGNOSTIC")
+
+        self.note.execute = fail
+        self.assertEqual(await self.dispatch(), "error")
+        self.assertNotIn("RAW_PRIVATE", str(self.last_result.event))
+        self.assertNotIn("RAW_PRIVATE", str(self.last_result.result))
+
+    async def test_undelivered_prompt_does_not_leave_an_approvable_request(self):
+        async def unavailable(event):
+            raise RuntimeError("RAW_PRIVATE_DIAGNOSTIC")
+
+        self.broker.broadcaster = unavailable
+        self.assertEqual(await self.dispatch(), "error")
+        self.assertFalse(self.db.list_pending_approvals())
+        self.assertFalse(self.note.effects)
+
+    async def test_shared_memory_cannot_override_read_only_or_explicit_deny(self):
+        self.permission.update(
+            origin="shared",
+            shared_session_id="shared",
+            requester_id="user",
+            credential_owner_id="user",
+            executor_device_id="device",
+            audience_revision=1,
+            lease_token="synthetic",
+        )
+        self.note.permission_request = lambda params: PermissionRequest(
+            "memory.write", "profile", Risk.LOCAL_WRITE, "Remember", True, approval_free=True
+        )
+        for restrictions in (
+            {"execution_mode": "plan"},
+            {"execution_posture": "read_only"},
+            {"parent_effect": "deny"},
+            {},
+        ):
+            self.permission.update(
+                execution_mode="execute", execution_posture="inherit", parent_effect=None
+            )
+            self.permission.update(restrictions)
+            if not restrictions:
+                self.db.add_approval_rule(
+                    action="memory.write", resource_pattern="*", effect="deny", scope_type="global"
+                )
+            self.assertEqual(await self.dispatch(), "error")
+        self.assertFalse(self.events)
+        self.assertFalse(self.note.effects)
 
     async def test_routine_approval_and_collision(self):
         self.registry.register(Note())

@@ -91,11 +91,6 @@ class PermissionEvaluator:
                 Effect.DENY, "Shared work cannot use another person's credentials."
             )
 
-        if context.shared_session_id and request.action.startswith("memory."):
-            return PermissionDecision(
-                Effect.ASK,
-                "Remembering from shared work requires the requester to approve it explicitly.",
-            )
         if context.parent_effect == Effect.DENY:
             return PermissionDecision(Effect.DENY, "The parent run denied this capability.")
 
@@ -157,6 +152,12 @@ class PermissionEvaluator:
                 )
             return PermissionDecision(
                 Effect.ALLOW, "Saving a plan for review is allowed in Plan mode."
+            )
+
+        if context.shared_session_id and request.action.startswith("memory."):
+            return PermissionDecision(
+                Effect.ASK,
+                "Remembering from shared work requires the requester to approve it explicitly.",
             )
 
         if request.hard_approval:

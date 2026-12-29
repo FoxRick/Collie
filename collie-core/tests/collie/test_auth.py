@@ -756,3 +756,153 @@ async def test_clear_all_database_failure_skips_filesystem_deletion(
         assert legacy_token.exists()
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_desktop_oauth_refresh_restart_and_stream_cancel(fake_dpapi_store, monkeypatch):
+    """Exercise desktop provider resolution, the OAuth helper and live session owner offline."""
+    import socket
+    import time
+
+    from nanobot.providers import openai_codex_provider as codex
+    from nanobot.providers.base import LLMResponse, LLMUsage
+    from oauth_cli_kit import OAuthToken, flow
+
+    from collie_core.db import CollieDB
+    from collie_core.runtime import CollieRuntime
+
+    root = fake_dpapi_store
+    for name in ("HOME", "USERPROFILE", "COLLIE_HOME", "COLLIE_OAUTH_ROOT"):
+        monkeypatch.setenv(name, str(root))
+    monkeypatch.setattr(socket.socket, "connect", lambda *args: pytest.fail("external connection"))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    refreshed = OAuthToken("rotated", "new-refresh", int(time.time() * 1000) + 3600000, "fixture")
+    refreshes = []
+
+    def refresh(value, provider, proxy):
+        refreshes.append(value)
+        return refreshed
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    monkeypatch.setattr(codex, "get_codex_token", lambda **kw: pytest.fail("CLI credential"))
+    requests = []
+    deltas = []
+    streaming = asyncio.Event()
+
+    async def send(url, headers, body, **kwargs):
+        assert headers["Authorization"] == "Bearer rotated"
+        assert headers["chatgpt-account-id"] == "fixture"
+        requests.append(json.dumps(body))
+        if len(requests) == 2:
+            await kwargs["on_content_delta"]("partial")
+            streaming.set()
+            await asyncio.Event().wait()
+        answer = f"answer-{len(requests)}"
+        await kwargs["on_content_delta"](answer)
+        return LLMResponse(content=answer, usage=LLMUsage.reported(input_tokens=7, output_tokens=4))
+
+    async def stream(delta):
+        deltas.append(delta)
+
+    monkeypatch.setattr(codex, "_request_codex", send)
+    for step in (1, 2):
+        db = CollieDB(root / "collie.db")
+        if step == 1:
+            db.configure_provider_candidate_record(
+                "desktop-oauth",
+                name="ChatGPT",
+                auth_type="chatgpt-oauth",
+                model=collie_auth.CODEX_DEFAULT_MODEL,
+                runtime_name="openai_codex",
+                protocol="openai",
+                api_base=None,
+                secret_name="openai_codex",
+            )
+        runtime = CollieRuntime(db=db, port=0)
+
+        async def chat(text):
+            return await runtime._chat(
+                text, conversation_id="refresh-fixture", on_stream=stream, on_progress=None
+            )
+
+        try:
+            assert (await runtime._configure())["configured"]
+            if step == 1:
+                assert (await chat("initial-marker")).content == "answer-1"
+                assert storage.load() == refreshed
+                task = asyncio.create_task(chat("cancel-marker"))
+                await asyncio.wait_for(streaming.wait(), 10)
+                key = runtime._desktop_session_key("refresh-fixture")
+                assert await runtime.loop.cancel_session(key) == 1
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not runtime.loop.desktop_admission.tasks(key)
+            else:
+                assert (await chat("next-marker")).content == "answer-3"
+                assert "initial-marker" in requests[-1] and "answer-1" in requests[-1]
+                assert "partial" not in requests[-1]
+            assert db.usage_this_month("desktop-oauth") == {"messages": step, "tokens": 11 * step}
+        finally:
+            await runtime._shutdown_loop()
+            db.close()
+    assert refreshes == ["old-refresh"]
+    assert deltas == ["answer-1", "partial", "answer-3"]
+
+
+async def test_late_refresh_cannot_restore_signed_out_account(fake_dpapi_store, monkeypatch):
+    from oauth_cli_kit import OAuthToken, flow
+
+    monkeypatch.setenv("COLLIE_OAUTH_ROOT", str(fake_dpapi_store))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    started, release = threading.Event(), threading.Event()
+
+    def refresh(*args):
+        started.set()
+        assert release.wait(5)
+        return OAuthToken("late", "late-refresh", 9999999999999, "fixture")
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    task = asyncio.create_task(asyncio.to_thread(collie_auth.oauth_status, "chatgpt"))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        collie_auth.logout_provider("chatgpt")
+    finally:
+        release.set()
+    assert not (await task)["signed_in"]
+    assert storage.load() is None
+
+
+async def test_status_and_chat_share_one_oauth_rotation(fake_dpapi_store, monkeypatch):
+    from oauth_cli_kit import OAuthToken, flow
+
+    monkeypatch.setenv("COLLIE_OAUTH_ROOT", str(fake_dpapi_store))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    refreshed = OAuthToken("current", "rotated", 9999999999999, "fixture")
+    started, release, chat_started = threading.Event(), threading.Event(), threading.Event()
+    refreshes = []
+
+    def refresh(value, *_args):
+        refreshes.append(value)
+        started.set()
+        assert release.wait(5)
+        return refreshed
+
+    def chat():
+        chat_started.set()
+        return collie_auth.get_chatgpt_token()
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    status = asyncio.create_task(asyncio.to_thread(collie_auth.oauth_status, "chatgpt"))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        token = asyncio.create_task(asyncio.to_thread(chat))
+        assert await asyncio.to_thread(chat_started.wait, 5)
+    finally:
+        release.set()
+    assert (await status)["signed_in"]
+    assert await token == refreshed
+    assert storage.load() == refreshed
+    assert refreshes == ["old-refresh"]

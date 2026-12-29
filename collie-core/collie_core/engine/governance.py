@@ -202,7 +202,13 @@ class GovernedTool(Tool):
             # No exception detail from policy/storage in model-visible results.
             return denied
         with request_context(request):
-            return await self._tool.execute(**params)
+            try:
+                return await self._tool.execute(**params)
+            except Exception:
+                # Upstream echoes uncaught exception text to both events and the model.
+                return ToolResult.error(
+                    "I couldn't confirm whether this action finished. Check before retrying."
+                )
 
 
 class GovernedRegistry(ToolRegistry):

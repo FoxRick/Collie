@@ -61,6 +61,20 @@ MESSENGERS: dict[str, dict[str, Any]] = {
 }
 
 
+def _telegram_chat_id(sender: str) -> str:
+    """Pairing keys can include a username. Only the numeric ID is a DM address."""
+    numeric = sender.partition("|")[0]
+    return (
+        numeric if numeric.isascii() and numeric.isdigit() and not numeric.startswith("0") else ""
+    )
+
+
+def _paired_private_chat(name: str, chat_id: str) -> bool:
+    return bool(chat_id) and any(
+        _telegram_chat_id(sender) == chat_id for sender in paired_senders(name)
+    )
+
+
 def _is_group_chat_id(chat_id: str) -> bool:
     """Telegram group/supergroup chats use negative numeric ids."""
     digits = chat_id.lstrip("-")
@@ -119,6 +133,11 @@ class MessengerManager:
         self._secrets.pop(name, None)
         self._errors.pop(name, None)
         self.db.set_setting(f"messengers.{name}.last_chat_id", None)
+        from collie_core.engine.services import deny_code
+
+        for request in pending_pairings():
+            if request.get("channel") == name:
+                deny_code(request["code"])
         forget_senders(name)
 
     def set_deliver_automations(self, name: str, deliver: bool) -> None:
@@ -317,6 +336,21 @@ class MessengerManager:
 
     async def _deliver_one(self, name: str, channel: Any, msg: OutboundMessage) -> None:
         """Deliver one queued outbound message to its channel."""
+        # A private recipient may be revoked after enqueue, including mid-stream.
+        # A pairing reply may reach a stranger only for their own active code.
+        if name == "telegram":
+            chat_id = str(msg.chat_id)
+            if PAIRING_CODE_META_KEY in (msg.metadata or {}):
+                code = msg.metadata[PAIRING_CODE_META_KEY]
+                if msg.event is not None or not any(
+                    row.get("channel") == name
+                    and row.get("code") == code
+                    and _telegram_chat_id(str(row.get("sender_id"))) == chat_id
+                    for row in pending_pairings()
+                ):
+                    return
+            elif not _is_group_chat_id(chat_id) and not _paired_private_chat(name, chat_id):
+                return
         event = outbound_event_from_message(msg)
         if isinstance(event, (ProgressEvent, RetryWaitEvent)):
             return  # keep phones quiet: no tool hints / retries
@@ -491,7 +525,7 @@ class MessengerManager:
         if queue is None or not content:
             return False
         chat_id = str(self.db.get_setting(f"messengers.{name}.last_chat_id", "") or "")
-        if not chat_id or _is_group_chat_id(chat_id):
+        if not _paired_private_chat(name, chat_id):
             self._errors[name] = "no private chat yet — message Collie once from your phone"
             return False
         try:
@@ -504,17 +538,18 @@ class MessengerManager:
     async def confirm_pairing(self, name: str, sender_id: str) -> bool:
         """Send the required post-approval test reply to a paired Telegram user."""
         channel = self.channels.get(name)
-        if channel is None or not sender_id:
+        chat_id = _telegram_chat_id(sender_id)
+        if channel is None or not chat_id or sender_id not in paired_senders(name):
             return False
         try:
             await channel.send(
                 OutboundMessage(
                     channel=name,
-                    chat_id=sender_id,
+                    chat_id=chat_id,
                     content="Paired! I'm ready to chat here. 🐕",
                 )
             )
-            self.db.set_setting(f"messengers.{name}.last_chat_id", sender_id)
+            self.db.set_setting(f"messengers.{name}.last_chat_id", chat_id)
             return True
         except Exception as e:
             logger.error("Pairing confirmation failed on {} ({})", name, type(e).__name__)

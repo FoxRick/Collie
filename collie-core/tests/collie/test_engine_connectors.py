@@ -210,3 +210,57 @@ async def test_failed_attach_retries_without_exposing_transport_detail(fixture, 
         assert lifecycle.registry.tool_names == ["mcp_account_send"]
     finally:
         await lifecycle.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["remove", "rotate"])
+async def test_approval_cannot_follow_reloaded_connection(fixture, tmp_path, change):
+    """An approval issued for an old session must never transfer to its replacement."""
+    from nanobot.agent.hook import AgentHookContext
+    from nanobot.agent.tools.context import RequestContext, request_context
+    from nanobot.providers.base import ToolCallRequest
+
+    from collie_core.db import CollieDB
+    from collie_core.engine.governance import GovernanceHook, GovernedRegistry
+    from collie_core.permissions import ApprovalBroker, PermissionEvaluator
+    from collie_core.permissions.store import PermissionStore
+
+    prompts = []
+
+    async def broadcast(event):
+        if event["type"] != "approval_requested":
+            return
+        prompts.append(event["approval"])
+        if change == "rotate":
+            fixture.store.invalidate("connector:a")
+            fixture.store.save("connector:a", {"static": {"value": "synthetic-two"}})
+        await reload_servers(loop, loop.tools, fixture.cfg if change == "rotate" else {})
+        await broker.resolve(prompts[-1]["id"], "allow_once")
+
+    with CollieDB(tmp_path / "approval.db") as db:
+        broker = ApprovalBroker(
+            db, PermissionEvaluator(PermissionStore(db)), broadcast, timeout_seconds=1
+        )
+        loop = SimpleNamespace(tools=GovernedRegistry((), broker))
+        request = RequestContext(
+            "collie",
+            "chat",
+            attributes={"permission_context": {"origin": "chat", "execution_mode": "execute"}},
+        )
+        try:
+            assert (await reload_servers(loop, loop.tools, fixture.cfg))["ok"]
+            call = ToolCallRequest("tool-call", "mcp_account_send", {})
+            original = loop.tools.get(call.name)
+            with request_context(request):
+                await GovernanceHook().before_execute_tool(
+                    AgentHookContext(1, []), call, original, call.arguments
+                )
+                result = await loop.tools.execute(call.name, call.arguments)
+            assert len(prompts) == 1
+            assert not db.list_pending_approvals()
+            assert result.is_error
+            assert not fixture.calls
+            assert loop.tools.get(call.name) is not original
+            assert loop.tools.has(call.name) == (change == "rotate")
+        finally:
+            await close_servers(loop)

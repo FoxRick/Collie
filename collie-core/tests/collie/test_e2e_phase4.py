@@ -158,10 +158,13 @@ async def test_phase4_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             assert tg["enabled"] and tg["configured"] and tg["running"]
 
             # -- chat from the phone: bus round trip --------------------------
+            from nanobot.pairing import approve_code, generate_code, is_approved
+
+            assert approve_code(generate_code("telegram", "4242")) == ("telegram", "4242")
             await runtime.loop.bus.publish_inbound(
                 InboundMessage(
                     channel="telegram",
-                    sender_id="777",
+                    sender_id="4242",
                     chat_id="4242",
                     content="what's up, Collie?",
                 )
@@ -179,8 +182,6 @@ async def test_phase4_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             assert db.get_setting("messengers.telegram.last_chat_id") == "4242"
 
             # -- pairing: stranger's code approved from Settings -> Phone -----
-            from nanobot.pairing import generate_code, is_approved
-
             code = generate_code("telegram", "31337")
             reply = await _roundtrip(ws, type="get_messengers", id="p5")
             tg = next(m for m in reply["data"]["messengers"] if m["id"] == "telegram")
