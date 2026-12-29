@@ -363,12 +363,15 @@ class CollieIPCServer(
             attempt.login.cancel()
         for task in tasks:
             self._cancel_turn(task)
+        # A cancellation handler may be waiting to send to a stalled client.
+        # Begin disconnecting clients before waiting for those handlers to exit.
+        if self._server is not None:
+            self._server.close()
         # Drain cancelled tasks before the caller closes the DB: a task's
         # CancelledError handler may still be mid-write.
         if tasks or oauth_tasks:
             await asyncio.gather(*tasks, *oauth_tasks, return_exceptions=True)
         if self._server is not None:
-            self._server.close()
             await self._server.wait_closed()
             self._server = None
 

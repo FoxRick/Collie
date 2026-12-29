@@ -1926,3 +1926,47 @@ async def test_slow_ack_keeps_turn_reserved_and_stoppable(tmp_path: Path, phase:
         await first
         await srv.stop()
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_first", [False, True])
+async def test_shutdown_unblocks_cancelled_turn_before_draining(
+    tmp_path: Path, stop_first: bool
+) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Stopping")["id"]
+    started = asyncio.Event()
+    closed = asyncio.Event()
+
+    class Transport:
+        def close(self):
+            closed.set()
+
+        async def wait_closed(self):
+            await closed.wait()
+
+        async def send(self, _raw):
+            # A backpressured client cannot flush another event until disconnected.
+            await closed.wait()
+            raise ConnectionError
+
+    async def runner(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    srv = CollieIPCServer(db, chat_runner=runner)
+    transport = Transport()
+    srv._server = transport
+    try:
+        await srv._cmd_chat(None, {"conversation_id": cid, "content": "First"})
+        await asyncio.wait_for(started.wait(), timeout=2)
+        srv._clients.add(transport)
+        if stop_first:
+            await srv._cmd_stop(None, {"conversation_id": cid})
+            await asyncio.sleep(0)
+        await asyncio.wait_for(srv.stop(), timeout=2)
+        assert [m["content"] for m in db.get_messages(cid)] == ["First", "Stopped."]
+    finally:
+        closed.set()
+        await srv.stop()
+        db.close()
