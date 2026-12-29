@@ -307,6 +307,7 @@ class CollieIPCServer(
         self._clients: set[ServerConnection] = set()
         self._server: Any = None
         self._chat_tasks: dict[str, asyncio.Task] = {}
+        self._queued_turns: dict[asyncio.Task, bool] = {}
         self._command_tasks: set[asyncio.Task] = set()
         self._active_material_runs: dict[str, int] = {}
         self._background_tasks: set[asyncio.Task] = set()
@@ -361,7 +362,7 @@ class CollieIPCServer(
         for attempt in oauth_attempts:
             attempt.login.cancel()
         for task in tasks:
-            task.cancel()
+            self._cancel_turn(task)
         # Drain cancelled tasks before the caller closes the DB: a task's
         # CancelledError handler may still be mid-write.
         if tasks or oauth_tasks:
@@ -802,7 +803,7 @@ class CollieIPCServer(
         # a deleted conversation (FK violation + ghost replies).
         task = self._chat_tasks.pop(conv_id, None)
         if task is not None and not task.done():
-            task.cancel()
+            self._cancel_turn(task)
             await asyncio.gather(task, return_exceptions=True)
         if self._conversation_canceler is not None:
             try:
@@ -923,7 +924,7 @@ class CollieIPCServer(
             raise ValueError("Add confirm=true — this deletes everything I remember!")
         active = [task for task in self._chat_tasks.values() if not task.done()]
         for task in active:
-            task.cancel()
+            self._cancel_turn(task)
         if active:
             await asyncio.gather(*active, return_exceptions=True)
 
@@ -1166,13 +1167,32 @@ class CollieIPCServer(
         code = str(frame.get("code") or "").strip().upper()
         return {"denied": deny_code(code)}
 
+    def _track_chat_task(self, conv_id: str, task: asyncio.Task) -> None:
+        self._chat_tasks[conv_id] = task
+        self._queued_turns[task] = False
+
+        def finished(done: asyncio.Task) -> None:
+            self._queued_turns.pop(done, None)
+            if self._chat_tasks.get(conv_id) is done:
+                self._chat_tasks.pop(conv_id)
+
+        task.add_done_callback(finished)
+
+    def _cancel_turn(self, task: asyncio.Task) -> None:
+        # Cancelling before the first instruction bypasses the turn's cleanup.
+        # Have a queued turn enter its cancellation handler before doing work.
+        if task in self._queued_turns:
+            self._queued_turns[task] = True
+        elif not task.cancelling():
+            task.cancel()
+
     async def _cmd_stop(self, connection: ServerConnection, frame: dict) -> dict:
         conv_id = str(frame.get("conversation_id") or "")
         task = self._chat_tasks.get(conv_id)
         stopped = False
         turn_will_handle_stop = task is not None and not task.done()
         if turn_will_handle_stop:
-            task.cancel()
+            self._cancel_turn(task)
             stopped = True
         cancelled_subagents = 0
         if self._conversation_canceler is not None and conv_id:
@@ -1391,8 +1411,7 @@ class CollieIPCServer(
             await self.broadcast({"type": "run_failed", "run": failed})
             await self._broadcast_task_state(self.db.get_run_task(str(run["id"])))
             raise ValueError("The plan was approved, but its execution couldn't start.") from exc
-        self._chat_tasks[conversation_id] = task
-        task.add_done_callback(lambda _task, cid=conversation_id: self._chat_tasks.pop(cid, None))
+        self._track_chat_task(conversation_id, task)
 
     async def _cmd_approve_plan(self, connection: ServerConnection, frame: dict) -> dict:
         plan_id = str(frame.get("plan_id") or "")
@@ -1881,8 +1900,7 @@ class CollieIPCServer(
                 title_request=title_request,
             )
         )
-        self._chat_tasks[conv_id] = task
-        task.add_done_callback(lambda t, c=conv_id: self._chat_tasks.pop(c, None))
+        self._track_chat_task(conv_id, task)
 
     async def _run_approval_command_task(
         self,
@@ -2243,12 +2261,17 @@ class CollieIPCServer(
                 if is_material_tool and phase in {"end", "error"}:
                     await finish_material_boundary()
 
-        if run_id:
-            self.db.transition_run(run_id, "running")
-            await self.broadcast({"type": "run_started", "run": self.db.get_run(run_id)})
-            await self._broadcast_task_state(self.db.get_run_task(run_id))
-        await self.send_thinking(conv_id, "processing")
         try:
+            task = asyncio.current_task()
+            if self._queued_turns.get(task):
+                # Keep the stop flag through cleanup so repeated stops are harmless.
+                raise asyncio.CancelledError
+            self._queued_turns.pop(task, None)
+            if run_id:
+                self.db.transition_run(run_id, "running")
+                await self.broadcast({"type": "run_started", "run": self.db.get_run(run_id)})
+                await self._broadcast_task_state(self.db.get_run_task(run_id))
+            await self.send_thinking(conv_id, "processing")
             chat_kwargs = {
                 "conversation_id": conv_id,
                 "on_stream": on_stream,

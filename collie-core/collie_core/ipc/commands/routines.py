@@ -206,8 +206,7 @@ class RoutineCommands:
                 plan_version=int(row["plan_version"]) if row.get("plan_version") else None,
             )
         )
-        self._chat_tasks[conv_id] = task
-        task.add_done_callback(lambda _task, cid=conv_id: self._chat_tasks.pop(cid, None))
+        self._track_chat_task(conv_id, task)
         return {"run": run}
 
     async def _cmd_list_routine_runs(self, connection: ServerConnection, frame: dict) -> dict:
@@ -256,6 +255,5 @@ class RoutineCommands:
                 plan_version=int(previous["plan_version"]),
             )
         )
-        self._chat_tasks[conv_id] = task
-        task.add_done_callback(lambda _task, cid=conv_id: self._chat_tasks.pop(cid, None))
+        self._track_chat_task(conv_id, task)
         return {"run": run}

@@ -361,3 +361,76 @@ async def test_retry_rejects_active_conversation_without_requeue(tmp_path: Path)
     finally:
         await server.stop()
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["queued", "run_started", "task_state", "thinking", "runner"])
+async def test_stop_during_plan_start(tmp_path: Path, phase: str) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Plan")["id"]
+    plan = _create_plan(db, conversation_id=cid)
+    blocked = asyncio.Event()
+    calls = []
+
+    async def runner(*args, **kwargs):
+        calls.append("runner")
+        blocked.set()
+        await asyncio.Event().wait()
+
+    class SlowServer(CollieIPCServer):
+        async def broadcast(self, payload):
+            if payload["type"] == phase and not blocked.is_set():
+                blocked.set()
+                await asyncio.Event().wait()
+
+    server = SlowServer(db, chat_runner=runner)
+    frame = {"plan_id": plan["id"], "version": plan["version"], "plan_hash": plan["plan_hash"]}
+    try:
+        claim = await server._cmd_approve_plan(None, frame)
+        task = server._chat_tasks[cid]
+        if phase != "queued":
+            await asyncio.wait_for(blocked.wait(), timeout=2)
+        result = await server._cmd_stop(None, {"conversation_id": cid})
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=2)
+        assert result["stopped"]
+        assert db.get_run(claim["run"]["id"])["status"] == "cancelled"
+        assert db.get_active_task(cid) is None
+        assert db.get_messages(cid)[-1]["content"] == "Stopped."
+        assert calls == (["runner"] if phase == "runner" else [])
+    finally:
+        await server.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_stop_does_not_interrupt_queued_plan_cleanup(tmp_path: Path) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Plan")["id"]
+    plan = _create_plan(db, conversation_id=cid)
+    stopping = asyncio.Event()
+    release = asyncio.Event()
+
+    async def runner(*args, **kwargs):
+        pytest.fail("The queued plan must never start")
+
+    class SlowServer(CollieIPCServer):
+        async def broadcast(self, payload):
+            if payload["type"] == "task_state":
+                stopping.set()
+                await release.wait()
+
+    server = SlowServer(db, chat_runner=runner)
+    frame = {"plan_id": plan["id"], "version": plan["version"], "plan_hash": plan["plan_hash"]}
+    try:
+        await server._cmd_approve_plan(None, frame)
+        task = server._chat_tasks[cid]
+        await server._cmd_stop(None, {"conversation_id": cid})
+        await asyncio.wait_for(stopping.wait(), timeout=2)
+        await server._cmd_stop(None, {"conversation_id": cid})
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=2)
+        assert [m["content"] for m in db.get_messages(cid)] == ["Stopped."]
+    finally:
+        release.set()
+        await server.stop()
+        db.close()
