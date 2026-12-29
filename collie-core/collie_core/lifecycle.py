@@ -144,7 +144,7 @@ def _windows_core_holders(port: int) -> list[int]:
         script = (
             "Get-CimInstance Win32_Process | Where-Object {"
             " $_.CommandLine -match 'collie_core[.]runtime'"
-            f" -and $_.CommandLine -match '--port {port}'"
+            rf" -and $_.CommandLine -match '--port {port}(?:\s|$)'"
             " -and $_.ProcessId -ne $PID"
             "} | ForEach-Object { $_.ProcessId }"
         )
@@ -157,7 +157,8 @@ def _windows_core_holders(port: int) -> list[int]:
         pids: list[int] = []
         for line in output.splitlines():
             line = line.strip()
-            if line.isdigit():
+            # The PowerShell query excludes its own PID, not this Python host.
+            if line.isdigit() and int(line) != os.getpid():
                 pids.append(int(line))
         return pids
     except Exception:

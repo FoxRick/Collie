@@ -156,6 +156,9 @@ jobs:
       - name: Format check (ruff format — Collie-owned code only)
         run: python -m ruff format --check collie_core tests/collie tests/tools
 
+      - name: Offline chat round trip (isolated profile)
+        run: python -I -B ../tools/fast_e2e.py
+
       - name: Test (full backend suite, no deselection)
         # Windows is the supported runtime: real DPAPI and the ipc escape-path
         # check must pass here. tkinter ships with the setup-python CPython on

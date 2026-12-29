@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -40,7 +41,6 @@ from collie_core.db import CollieDB, collie_home, utc_now
 from collie_core.engine.children import children_for
 from collie_core.engine.lifecycle import desktop_turn
 from collie_core.engine.metadata import upstream_active
-from collie_core.engine.providers import chat_text
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.memory.profile import ProfileStore
 from collie_core.messengers import CollieBus, MessengerManager
@@ -1464,6 +1464,8 @@ class CollieRuntime:
         """Have the LLM write a subagent system prompt from a description."""
         if self.loop is None:
             raise RuntimeError("no model configured")
+        from collie_core.engine.providers import chat_text
+
         runtime = self.loop.llm_runtime()
         return await chat_text(
             runtime,
@@ -1491,6 +1493,8 @@ class CollieRuntime:
         """Generate a short sidebar title without delaying the main answer."""
         if self.loop is None:
             return ""
+        from collie_core.engine.providers import chat_text
+
         runtime = self.loop.llm_runtime()
         return await chat_text(
             runtime,
@@ -1969,6 +1973,26 @@ class CollieRuntime:
             return self.db.complete_reminder(reminder_id)
         return self.db.reschedule_reminder(reminder_id, following.isoformat(timespec="seconds"))
 
+    async def _start_ipc(self) -> None:
+        # Binding is the authoritative check. On Windows a connect probe to a
+        # free port can consume its entire 400 ms timeout on every normal boot.
+        try:
+            await self.ipc.start()
+        except OSError as error:
+            # asyncio may re-wrap a Windows socket error with the Winsock
+            # code in errno and no winerror attribute.
+            winsock_in_use = 10048
+            if (
+                error.errno not in (errno.EADDRINUSE, winsock_in_use)
+                and getattr(error, "winerror", None) != winsock_in_use
+            ):
+                raise
+            from collie_core.lifecycle import reclaim_stale_core_port
+
+            if not reclaim_stale_core_port(self.ipc.port):
+                raise
+            await self.ipc.start()
+
     async def run(self) -> None:
         self._runtime_event_loop = asyncio.get_running_loop()
         logs_dir = collie_home() / "logs"
@@ -1981,16 +2005,7 @@ class CollieRuntime:
         if any(removed.values()):
             logger.info("Retention sweep removed {}", removed)
         try:
-            # A leftover core from a crashed app session can still own the
-            # fixed IPC port; clear it before binding so the boot probe never
-            # hangs on a phantom holder.
-            from collie_core.lifecycle import reclaim_stale_core_port
-
-            if not reclaim_stale_core_port(self.ipc.port):
-                logger.warning(
-                    "IPC port {} is still held after reclaim; boot may fail", self.ipc.port
-                )
-            await self.ipc.start()
+            await self._start_ipc()
             if self._scheduler:
                 await self._scheduler.start()
             self._reminder_task = asyncio.create_task(self._reminder_checker())

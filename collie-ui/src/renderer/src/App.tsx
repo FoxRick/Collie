@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { collieClient } from './lib/ipc'
 import { initI18n, useT } from './lib/i18n'
 import { initTheme } from './lib/theme'
 import WelcomeScreen from './screens/WelcomeScreen'
 import AccountOnboarding from './screens/AccountOnboarding'
-import ChatScreen from './screens/ChatScreen'
 import CollieFace from './components/CollieFace'
 import type { AppView } from './lib/navigation'
 import { profileRecoveryMessage } from '../../shared/recovery'
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
+
+// The account gate and model setup can render before the chat workspace loads.
+const ChatScreen = lazy(() => import('./screens/ChatScreen'))
 
 export type Screen = BootScreen
 
@@ -198,13 +200,15 @@ function SignedInApp(): React.JSX.Element {
   }
 
   return (
-    <ChatScreen
-      activeView={view}
-      onNavigate={setView}
-      autoOpenStarter={autoOpenStarter}
-      onRedoOnboarding={() => {
-        setReplayingOnboarding(true)
-      }}
-    />
+    <Suspense fallback={<div className="grid h-full place-items-center" role="status">{t('app.loading')}</div>}>
+      <ChatScreen
+        activeView={view}
+        onNavigate={setView}
+        autoOpenStarter={autoOpenStarter}
+        onRedoOnboarding={() => {
+          setReplayingOnboarding(true)
+        }}
+      />
+    </Suspense>
   )
 }

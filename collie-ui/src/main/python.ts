@@ -54,6 +54,7 @@ export function onCoreReady(listener: () => void): () => void {
 
 const MAX_ABNORMAL_EXITS = 3
 const RESPAWN_DELAY_MS = 3000
+const EXIT_DRAIN_MS = 1000
 const HEALTHY_WINDOW_MS = 5 * 60 * 1000
 const restartBudget = new RestartBudget(MAX_ABNORMAL_EXITS, HEALTHY_WINDOW_MS)
 
@@ -209,6 +210,7 @@ export async function spawnCore(isDev: boolean, previewRoot: string | null): Pro
   const stdoutLines = new LineBuffer()
   const stderrLines = new LineBuffer()
   let finished = false
+  let drainTimer: NodeJS.Timeout | undefined
   let readySeen = false
   let processError = ''
   let recovery: string | undefined
@@ -247,21 +249,23 @@ export async function spawnCore(isDev: boolean, previewRoot: string | null): Pro
   }
 
   const finish = (code: number | null, error = ''): void => {
+    clearTimeout(drainTimer)
     if (finished || generation !== spawnGeneration) return
     finished = true
+    // A buffered READY must never start the broker or secret push after exit.
+    const intentional = state === 'stopped'
+    if (!intentional) state = 'failed'
     flushOutput()
     if (healthyTimer) {
       clearTimeout(healthyTimer)
       healthyTimer = null
     }
-    const intentional = state === 'stopped'
     if (child === spawnedChild) child = null
     // A profile lock or migration failure needs user action, not a restart loop.
     if (recovery) return
     const shouldRespawn = restartBudget.recordExit(code, intentional, Date.now())
     if (intentional) return
     if (error) processError = error
-    state = 'failed'
     lastError = coreExitError(code, processError)
     if (shouldRespawn && !respawnTimer) {
       respawnTimer = setTimeout(() => {
@@ -279,20 +283,31 @@ export async function spawnCore(isDev: boolean, previewRoot: string | null): Pro
   })
 
   spawnedChild.stdout?.on('data', (data: Buffer) => {
+    if (finished) return
     for (const line of stdoutLines.push(data)) {
       handleLine(line, 'stdout')
     }
   })
   spawnedChild.stderr?.on('data', (data: Buffer) => {
+    if (finished) return
     for (const line of stderrLines.push(data)) {
       handleLine(line, 'stderr')
     }
   })
 
   spawnedChild.on('exit', (code) => {
+    if (finished || generation !== spawnGeneration) return
     console.log(`[core] exited with code ${code}`)
-    finish(code)
+    if (readySeen || recovery) return finish(code)
+    // Node can deliver the last part of a profile failure between exit and
+    // close. Block connections immediately, but defer the retry decision.
+    state = 'failed'
+    lastError = coreExitError(code, processError)
+    // A descendant holding an inherited pipe must not stall recovery forever.
+    drainTimer = setTimeout(() => finish(code), EXIT_DRAIN_MS)
+    drainTimer.unref()
   })
+  spawnedChild.once('close', (code) => finish(code))
 }
 
 export async function stopCore(): Promise<void> {

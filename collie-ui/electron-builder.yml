@@ -7,6 +7,7 @@ beforePack: ./scripts/electron-builder-before-pack.cjs
 afterPack: ./scripts/adhoc-sign-mac.cjs
 files:
   - out/**
+  - '!**/*.map'
 extraResources:
   - from: .electron-bundle/collie-core
     to: collie-core
@@ -17,6 +18,8 @@ extraResources:
   - from: .electron-bundle/build-provenance.json
     to: collie-build-provenance.json
 win:
+  # Match the supported interface languages, including Chromium regional variants.
+  electronLanguages: [en-US, en-GB, de, es, es-419, fr, ja]
   icon: build/icon.ico
   target:
     - target: nsis
@@ -43,16 +46,12 @@ win:
   # otherwise it is a no-op, so unsigned alpha builds are NOT blocked.
   verifyUpdateCodeSignature: true
 nsis:
-  # Friendly assisted wizard for nontechnical users: Welcome -> Install mode
-  # (per-user recommended, no admin prompt) -> Location (custom only) ->
-  # Shortcuts -> Progress -> Finish. Warm copy lives in build/installer.nsh.
-  oneClick: false
+  # Use the stock launch path so silent updates respect the updater's restart choice.
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
   installerLanguages:
     - en_US
-  include: build/installer.nsh
-  warningsAsErrors: false
 linux:
   icon: build/icon.png
   target:
