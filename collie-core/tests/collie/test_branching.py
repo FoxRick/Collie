@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -6,10 +7,10 @@ import pytest
 
 from collie_core.branching import evidence_message
 from collie_core.db import CollieDB
+from collie_core.ipc.server import CollieIPCServer
 from collie_core.permissions.broker import ApprovalBroker
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.store import PermissionStore
-from collie_core.ipc.server import CollieIPCServer
 
 
 @pytest.fixture
@@ -103,12 +104,41 @@ async def test_admission(source, monkeypatch):
     with pytest.raises(ValueError, match="requires approval"):
         await server._cmd_branch_conversation(None, frame)
     assert len(db.list_conversations()) == 1
-    server.approval_broker = ApprovalBroker(db, PermissionEvaluator(PermissionStore(db), local_write_preset="deny"))
+    server.approval_broker = ApprovalBroker(
+        db, PermissionEvaluator(PermissionStore(db), local_write_preset="deny")
+    )
     with pytest.raises(ValueError):
         await server._cmd_branch_conversation(None, frame)
     assert not db.can_branch(db.create_conversation()["id"])
     db.set_setting("messengers.telegram.conversation_id", cid)
     assert not db.can_branch(cid)
+
+
+async def test_rejected_branch_approval_never_copies(source, monkeypatch):
+    db, cid, mid = source
+    monkeypatch.setenv("COLLIE_BRANCHING", "1")
+    ipc = CollieIPCServer(db)
+    request = str(uuid4())
+
+    async def reject(event):
+        if event["type"] == "approval_requested":
+            row = event["approval"]
+            assert row["conversation_id"] == cid and row["tool_call_id"] == request
+            assert json.loads(row["display_json"])["parameters"]["through_message_id"] == mid
+            await ipc.approval_broker.resolve(row["id"], "reject")
+
+    ipc.approval_broker = ApprovalBroker(db, PermissionEvaluator(PermissionStore(db)), reject)
+    with pytest.raises(ValueError, match="rejected"):
+        await ipc._cmd_branch_conversation(
+            None,
+            dict(
+                source_conversation_id=cid,
+                through_message_id=mid,
+                request_id=request,
+            ),
+        )
+    assert not db.list_pending_approvals()
+    assert len(db.list_conversations()) == 1
 
 
 def test_context_limit():
@@ -148,6 +178,7 @@ async def test_admission_holds_until_worker_commits(source, monkeypatch):
     ipc = CollieIPCServer(db)
     monkeypatch.setenv("COLLIE_BRANCHING", "1")
     frame = dict(source_conversation_id=cid, through_message_id=mid, request_id=str(uuid4()))
+
     async def allow(event):
         if event["type"] == "approval_requested":
             await ipc.approval_broker.resolve(event["approval"]["id"], "allow_once")
