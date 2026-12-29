@@ -286,10 +286,17 @@ if (!gotLock) {
     if (!app.isReady()) { launchArgs = args; return }
     if (args.some(stageInvite)) mainWindow?.webContents.send('account:invite-changed')
   }
-  app.on('open-url', (event, url) => { event.preventDefault(); receiveInvite([url]) })
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    receiveInvite([url])
+    if (app.isReady() && mainWindow) showMainWindow()
+  })
   app.on('second-instance', (_, args) => { receiveInvite(args); showMainWindow() })
   void app.whenReady().then(() => {
-    if (app.isPackaged && process.platform === 'win32') app.setAsDefaultProtocolClient('collie')
+    // Keep side-by-side QA builds from taking over the installed app's links.
+    if (app.isPackaged && !isolatedUserData && process.platform === 'win32') {
+      app.setAsDefaultProtocolClient('collie')
+    }
     receiveInvite(launchArgs)
     launchArgs = []
   })
