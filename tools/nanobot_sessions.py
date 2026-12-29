@@ -22,14 +22,20 @@ class Inventory:
     @property
     def needs_review(self) -> bool:
         return bool(
-            self.invalid_files or self.duplicate_keys or self.private_sessions or self.unexpected_entries
+            self.invalid_files
+            or self.duplicate_keys
+            or self.private_sessions
+            or self.unexpected_entries
         )
 
 
 def _check_path(path: Path, *, directory: bool = False) -> None:
     info = path.lstat()
     expected = stat.S_ISDIR if directory else stat.S_ISREG
-    if not expected(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+    if (
+        not expected(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
         raise ValueError("Expected a local, unlinked entry")
     if not directory and info.st_nlink != 1:
         raise ValueError("Linked file")
@@ -48,9 +54,17 @@ def _session(path: Path) -> tuple[str, int, bool]:
                 raise TypeError("Expected object")
             if key is None:
                 key = row.get("key")
-                if row.get("_type") != "metadata" or not isinstance(key, str) or not key.strip():
+                if (
+                    row.get("_type") != "metadata"
+                    or not isinstance(key, str)
+                    or not key.strip()
+                ):
                     raise ValueError("Missing identity")
-            elif row.get("_type") == "metadata" or not isinstance(row.get("role"), str) or not row["role"]:
+            elif (
+                row.get("_type") == "metadata"
+                or not isinstance(row.get("role"), str)
+                or not row["role"]
+            ):
                 raise ValueError("Expected message")
             else:
                 messages += 1
@@ -90,7 +104,9 @@ def inventory(directory: Path) -> Inventory:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="Explicit offline sessions directory")
+    parser.add_argument(
+        "directory", type=Path, help="Explicit offline sessions directory"
+    )
     args = parser.parse_args()
     try:
         result = inventory(args.directory)

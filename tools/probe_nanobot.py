@@ -34,7 +34,9 @@ def report_legacy_imports():
                 import_module(symbol)
         except ImportError as error:
             missing.append((symbol, error.name))
-    print(f"Unresolved legacy references: {len(missing)} of {len(symbols)} unique names")
+    print(
+        f"Unresolved legacy references: {len(missing)} of {len(symbols)} unique names"
+    )
     for symbol, cause in missing:
         print(f"  {symbol} (missing import: {cause})")
 
@@ -47,6 +49,11 @@ async def exercise(root):
     dist = distribution("nanobot-ai")
     pin = Path(__file__).with_name("nanobot-candidate.txt").read_text(encoding="utf-8")
     require(f"nanobot-ai=={dist.version} " in pin, "Unexpected nanobot release")
+    require(
+        Path(nanobot.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+        and Path(nanobot.__file__).samefile(dist.locate_file("nanobot/__init__.py")),
+        "Expected the upstream wheel inside the isolated environment",
+    )
     # Load only this adapter. Adding collie-core to sys.path shadows the wheel.
     adapter = (
         Path(__file__).resolve().parents[1]
@@ -54,10 +61,6 @@ async def exercise(root):
     )
     build = runpy.run_path(str(adapter))["build_candidate_loop"]
     report_legacy_imports()
-    require(
-        Path(nanobot.__file__).samefile(dist.locate_file("nanobot/__init__.py")),
-        "A local module is shadowing the upstream wheel",
-    )
     calls = []
     prompts = []
 
