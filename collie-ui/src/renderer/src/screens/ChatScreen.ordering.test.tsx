@@ -86,8 +86,8 @@ vi.mock('./SkillsScreen', () => ({ default: () => null }))
 vi.mock('./RoutinesScreen', () => ({ default: () => null }))
 vi.mock('./ConnectorsScreen', () => ({ default: () => null }))
 vi.mock('../components/MessageList', () => ({
-  default: ({ messages, streaming, streamText }: { messages: CollieMessage[]; streaming: boolean; streamText: string }) => (
-    <ol data-streaming={String(streaming)} data-stream-text={streamText}>
+  default: ({ messages, streaming, streamText, activityLabel }: { activityLabel?: string; messages: CollieMessage[]; streaming: boolean; streamText: string }) => (
+    <ol data-activity={activityLabel} data-streaming={String(streaming)} data-stream-text={streamText}>
       {messages.map((message) => (
         <li data-message={`${message.role}:${message.id}`} key={message.id}>
           {message.content}
@@ -144,6 +144,18 @@ describe('ChatScreen paced assistant completion order', () => {
   afterEach(() => {
     act(() => root.unmount())
     vi.useRealTimers()
+  })
+
+  it('shows parallel progress only in the owning chat and clears it on stop', async () => {
+    await act(async () => hooks.chatInput().onSend('/parallel one | two', []))
+    const phrase = 'Task 1: done · Task 2: retrying'
+    const progress = { type: 'thinking' as const, state: 'processing', phrase, pet_animation: 'working' }
+    await act(async () => hooks.listener()({ ...progress, conversation_id: conversationId }))
+    expect(container.querySelector('ol')?.dataset.activity).toBe(phrase)
+    await act(async () => hooks.listener()({ ...progress, conversation_id: 'other', phrase: 'Other tasks' }))
+    expect(container.querySelector('ol')?.dataset.activity).toBe(phrase)
+    await act(async () => hooks.listener()({ ...progress, conversation_id: conversationId, state: 'idle' }))
+    expect(container.querySelector('ol')?.dataset.activity).toBeUndefined()
   })
 
   it('shows another chat approval only after opening its chat', async () => {

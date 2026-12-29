@@ -443,11 +443,18 @@ export default function ChatInput({
     setCommandIndex(0)
   }, [text])
 
+  const parallel = /^\/parallel(?:\s|$)/i.test(text.trimStart())
   const submit = async (): Promise<void> => {
     if (submittingRef.current) return
     dictationRef.current?.cancel()
     const trimmed = text.trim()
     if (!trimmed && attachments.length === 0) return
+    if (parallel && (steering || attachments.length > 0)) {
+      setAttachmentError(steering
+        ? 'Finish or stop this task before starting parallel helpers.'
+        : 'Remove attachments first. Parallel helpers work with text only.')
+      return
+    }
     if (steering && attachments.length > 0) {
       // Mid-turn steering cannot carry files — never drop them silently.
       setAttachmentError(
@@ -754,6 +761,12 @@ export default function ChatInput({
           <ArrowUp size={18} strokeWidth={2.4} />
         </button>
       </div>
+      {parallel && (
+        <p className="parallel-hint">
+          Separate 2–4 tasks with |. Each helper sees only its own text and has no tools.
+          I’ll retry failed tasks once and combine the results. Extra model usage applies.
+        </p>
+      )}
       {(attachmentError || voiceError) && (
         <p className="composer-error" role="alert">{attachmentError || voiceError}</p>
       )}

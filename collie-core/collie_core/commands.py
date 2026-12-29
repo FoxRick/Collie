@@ -56,6 +56,12 @@ CORE_COMMANDS: tuple[CommandSpec, ...] = (
         "/model [model-id]",
         "Settings",
     ),
+    CommandSpec(
+        "parallel",
+        "Combine 2–4 independent text tasks. Separate them with |. No tools or chat history.",
+        "/parallel <task> | <task>",
+        "Session",
+    ),
     CommandSpec("stop", "Stop the current response and its helpers", "/stop", "Session"),
     CommandSpec(
         "goal",
@@ -325,6 +331,21 @@ class CommandController:
                 "handled": True,
                 "content": "Stopped." if stopped else "Nothing is running in this conversation.",
             }
+
+        if command == "parallel":
+            if origin != "desktop":
+                return {"handled": True, "content": "Use /parallel in a desktop chat."}
+            tasks = [part.strip() for part in arguments.split("|")]
+            if not 2 <= len(tasks) <= 4 or not all(tasks) or len(arguments) > 6000:
+                return {
+                    "handled": True,
+                    "content": (
+                        "Give me 2–4 independent text tasks separated by |, up to 6,000 "
+                        "characters total. Try `/parallel Draft a picnic menu | List picnic games`. "
+                        "Each helper sees only its own task and has no tools."
+                    ),
+                }
+            return {"handled": False, "message_metadata": {"parallel_tasks": tasks}}
 
         if command == "goal":
             if not arguments:

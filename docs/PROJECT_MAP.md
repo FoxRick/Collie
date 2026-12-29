@@ -33,6 +33,9 @@ are not part of this public source tree.
   runtime composition, and the internal headless engine
   mode (`collie_core/headless.py` — one task, one JSON result document,
   exit; an engineering-only benchmark entry, not a user-facing CLI).
+- Desktop `/parallel` turns use `collie_core/subagents/parallel.py` to run and
+  join isolated text tasks through the existing specialist runner. The owning
+  IPC chat task controls cancellation and emits conversation-scoped progress.
 - **Owned browser preview**: `collie-core/collie_core/browser/` owns task/conversation/origin-scoped browser
   sessions and a lazy supervised Playwright worker. The `browser` chat tool and
   `browser_action` IPC command call the same service and central authorizer.

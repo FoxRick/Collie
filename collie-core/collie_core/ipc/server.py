@@ -1504,6 +1504,16 @@ class CollieIPCServer(
         raw_attachments = frame.get("attachments") or []
         if not isinstance(raw_attachments, list):
             raw_attachments = []
+        if raw_attachments and content.lower().split(maxsplit=1)[:1] == ["/parallel"]:
+            await self._send(
+                connection,
+                {
+                    "type": "error",
+                    "id": frame.get("id"),
+                    "message": "Parallel helpers work with text only. Remove the attachments first.",
+                },
+            )
+            return
         if not content and not raw_attachments:
             await self._send(
                 connection,
@@ -1764,7 +1774,11 @@ class CollieIPCServer(
             title_source = content or attachment_meta[0]["name"]
             title = _fallback_chat_title(title_source)
             self.db.rename_conversation(conv_id, title)
-            if content and self._title_generator is not None:
+            if (
+                content
+                and self._title_generator is not None
+                and not message_metadata.get("parallel_tasks")
+            ):
                 title_request = (content, title)
 
         await self._send(
@@ -2045,6 +2059,16 @@ class CollieIPCServer(
 
         async def on_progress(text: str = "", **kwargs: Any) -> None:
             nonlocal turn_task_snapshot
+            if phrase := kwargs.get("parallel_progress"):
+                await self.broadcast(
+                    {
+                        "type": "thinking",
+                        "conversation_id": conv_id,
+                        **phrase_for_state("processing"),
+                        "phrase": phrase,
+                    }
+                )
+                return
             for event in kwargs.get("tool_events") or []:
                 if not isinstance(event, dict):
                     continue
