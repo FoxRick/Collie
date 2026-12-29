@@ -92,7 +92,10 @@ DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
         "get_conversation",
         "set_conversation_mode",
         "set_conversation_project",
-        "branch_conversation", "branch_history", "desktop_conversations", "can_branch",
+        "branch_conversation",
+        "branch_history",
+        "desktop_conversations",
+        "can_branch",
         "list_conversations",
         "rename_conversation",
         "delete_conversation",
@@ -205,7 +208,9 @@ OWNED_TABLES: dict[str, frozenset[str]] = {
             "subagents",
         }
     ),
-    "conversations": frozenset({"conversations", "messages", "conversation_branches", "branch_request_tombstones"}),
+    "conversations": frozenset(
+        {"conversations", "messages", "conversation_branches", "branch_request_tombstones"}
+    ),
     "life": frozenset(
         {
             "people",

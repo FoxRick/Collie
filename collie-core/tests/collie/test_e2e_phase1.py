@@ -302,10 +302,16 @@ async def test_branch_cold_start(tmp_path, monkeypatch):
                                 assert approval["action"] == "conversation.branch"
                                 assert approval["conversation_id"] == parent
                                 assert len(db.list_conversations()) == 1 or i == 1
-                                await ws.send(json.dumps(dict(
-                                    type="resolve_approval", approval_id=approval["id"],
-                                    resolution="allow_once", id="approve",
-                                )))
+                                await ws.send(
+                                    json.dumps(
+                                        dict(
+                                            type="resolve_approval",
+                                            approval_id=approval["id"],
+                                            resolution="allow_once",
+                                            id="approve",
+                                        )
+                                    )
+                                )
                             assert frame["type"] != "error", frame
                             if frame.get("id") == kind:
                                 return frame["data"]

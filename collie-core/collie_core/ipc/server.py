@@ -392,8 +392,11 @@ class CollieIPCServer(
             logger.debug("IPC send failed; dropping client")
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
-        if (payload.get("type") == "message" and os.getenv("COLLIE_BRANCHING") == "1"
-                and self.db.can_branch(payload.get("conversation_id"))):
+        if (
+            payload.get("type") == "message"
+            and os.getenv("COLLIE_BRANCHING") == "1"
+            and self.db.can_branch(payload.get("conversation_id"))
+        ):
             message = payload["message"]
             if _branchable(message):
                 payload = {**payload, "message": {**message, "branchable": True}}
@@ -540,8 +543,14 @@ class CollieIPCServer(
                 }:
                     cid = str(decoded.get("conversation_id") or "")
                     if cid in self._branching:
-                        await self._send(connection, {"type": "error", "id": decoded.get("id"),
-                                                      "message": "Wait for the branch to finish."})
+                        await self._send(
+                            connection,
+                            {
+                                "type": "error",
+                                "id": decoded.get("id"),
+                                "message": "Wait for the branch to finish.",
+                            },
+                        )
                         continue
                     task = asyncio.create_task(self._handle_frame(connection, raw))
                     self._command_sources[task] = cid
@@ -676,7 +685,9 @@ class CollieIPCServer(
         return {"text": text}
 
     async def _cmd_new_conversation(self, connection: ServerConnection, frame: dict) -> dict:
-        conversation = self.db.create_conversation(str(frame.get("title") or "New chat"), desktop_origin=True)
+        conversation = self.db.create_conversation(
+            str(frame.get("title") or "New chat"), desktop_origin=True
+        )
         self.db.set_conversation_mode(str(conversation["id"]), "execute")
         conversation["execution_mode"] = "execute"
         return conversation
@@ -713,7 +724,9 @@ class CollieIPCServer(
         async def approve_and_copy():
             context = ExecutionContext(conversation_id=cid, origin="desktop")
             permission = PermissionRequest(
-                "conversation.branch", cid, Risk.LOCAL_WRITE,
+                "conversation.branch",
+                cid,
+                Risk.LOCAL_WRITE,
                 "Save a separate local copy of this chat through the selected reply",
                 reversible=True,
                 redacted_parameters={"through_message_id": anchor},
@@ -724,7 +737,9 @@ class CollieIPCServer(
                 raise ValueError(str(exc)) from exc
             if broker.evaluator.evaluate(context, permission).effect == Effect.DENY:
                 raise ValueError("Branch creation is no longer allowed.")
-            write = asyncio.create_task(asyncio.to_thread(self.db.branch_conversation, cid, anchor, request))
+            write = asyncio.create_task(
+                asyncio.to_thread(self.db.branch_conversation, cid, anchor, request)
+            )
             try:
                 return await asyncio.shield(write)
             except asyncio.CancelledError:
@@ -742,7 +757,7 @@ class CollieIPCServer(
             "conversations": await asyncio.to_thread(
                 self.db.desktop_conversations,
                 bool(frame.get("include_archived")),
-            )
+            ),
         }
 
     async def _cmd_list_things(self, connection: ServerConnection, frame: dict) -> dict:
@@ -1732,7 +1747,9 @@ class CollieIPCServer(
                 set_live_local_file_scope(conv_id, (), False)
         created_conversation = conversation is None
         if conversation is None:
-            conversation = self.db.create_conversation(project_path=project_path, desktop_origin=True)
+            conversation = self.db.create_conversation(
+                project_path=project_path, desktop_origin=True
+            )
             conv_id = conversation["id"]
             self.db.set_conversation_mode(conv_id, "execute")
             conversation["execution_mode"] = "execute"
@@ -1803,7 +1820,8 @@ class CollieIPCServer(
             )
             if command_result and command_result.get("new_conversation"):
                 conversation = self.db.create_conversation(
-                    title="New chat", desktop_origin=True,
+                    title="New chat",
+                    desktop_origin=True,
                     project_path=project_path,
                 )
                 conv_id = str(conversation["id"])

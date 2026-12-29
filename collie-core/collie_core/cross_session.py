@@ -46,7 +46,9 @@ class CrossSession:
         # Positive authority: desktop persisted personal records only. Shared history
         # lives in its separate store and is never consulted here. Temp IDs must not
         # have a durable conversation row; also reject explicit privacy markers.
-        if not personal_record(row, self.db.get_setting(f"cross_session.private.{conversation_id}")):
+        if not personal_record(
+            row, self.db.get_setting(f"cross_session.private.{conversation_id}")
+        ):
             raise ValueError("That chat is not available for cross-chat access.")
         return row
 
