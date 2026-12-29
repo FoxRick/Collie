@@ -214,6 +214,20 @@ describe('desktop account onboarding', () => {
     expect(container.textContent).not.toContain('sample.txt')
   })
 
+  it('shows repair steps immediately for an invalid installation', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
+    window.collie.coreState = vi.fn().mockResolvedValue({
+      state: 'failed', error: 'I could not verify the bundled Node runtime. Please repair Collie.'
+    })
+    await launch()
+    expect(bridge.client.getStatus).toHaveBeenCalledOnce()
+    expect(container.querySelector('h1')?.textContent).toBe('Collie needs repair')
+    expect(container.textContent).toContain('run the official installer')
+    expect(container.textContent).not.toContain('Try again')
+    expect(container.textContent).not.toContain('Node runtime')
+  })
+
   it('opens existing configured profiles directly', async () => {
     bridge.client.getStatus.mockResolvedValue({ configured: true, model: 'existing-model' })
     bridge.secretCount.mockResolvedValue(1)
