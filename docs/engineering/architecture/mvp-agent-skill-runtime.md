@@ -30,7 +30,7 @@ The runtime shares three slots across batches, including synthesis. Each
 batch also observes the configured specialist limit. Up to four workers get
 two attempts each, then one synthesis run can follow. Each attempt has a
 60-second timeout and up to two worker iterations with bounded provider
-retries. A single goal adds one planning call before workers start.
+retries. A single goal adds one planning call and a single retry for malformed output before workers start.
 Requested output limits are 1,024 tokens per planning or worker call and 2,048 for synthesis, or the configured limit when lower.
 Only the command and final reply enter session history. Progress uses
 the existing thinking event and ends with the owning IPC turn.
