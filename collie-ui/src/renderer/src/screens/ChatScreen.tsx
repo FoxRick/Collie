@@ -65,6 +65,12 @@ interface TaskTiming {
   completedMs?: number
 }
 
+type FirstTurnEvent = Extract<CollieEvent, { type: 'message' | 'error' | 'thinking' }>
+
+function isTerminalThinking(state: ThinkingState['state']): boolean {
+  return ['done', 'idle', 'error'].includes(state)
+}
+
 const FILE_ACCESS_STORAGE_KEY = 'collie.fileAccessScope'
 
 export function loadFileAccessScope(): FileAccessScope {
@@ -196,7 +202,7 @@ export default function ChatScreen({
   /** A manual close of the panel is respected for the rest of this chat. */
   const thingsManuallyClosedRef = useRef(false)
   const activeIdRef = useRef<string | null>(null)
-  const firstEchoes = useRef<CollieMessage[] | null>(null)
+  const firstEvents = useRef<FirstTurnEvent[] | null>(null)
   const streamRef = useRef('')
   const streamDisplayRef = useRef('')
   const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -297,7 +303,7 @@ export default function ChatScreen({
 
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null, sourceId?: string) => {
     const token = ++loadTokenRef.current
-    firstEchoes.current = null
+    firstEvents.current = null
     if (!id || id !== activeIdRef.current) setMessages([])
     setActiveId(id)
     setSkillOffer(null)
@@ -431,8 +437,8 @@ export default function ChatScreen({
     if (conversation?.execution_mode) setExecutionMode(conversation.execution_mode)
   }, [activeId, conversations])
 
-  useEffect(() => {
-    const off = collieClient.on((event: CollieEvent) => {
+  const handleChatEvent = useCallback(
+    (event: CollieEvent) => {
       const current = activeIdRef.current
       switch (event.type) {
         case 'ready':
@@ -505,7 +511,7 @@ export default function ChatScreen({
         case 'thinking': {
           const key = event.conversation_id || current
           if (!key) break
-          const terminal = ['done', 'idle', 'error'].includes(event.state)
+          const terminal = isTerminalThinking(event.state)
           if (key === current && event.state === 'error') setSkillOffer(null)
           if (key === current) setStreaming(!terminal)
           setTaskTimings((previous) => {
@@ -596,11 +602,7 @@ export default function ChatScreen({
               setSkillOffer(null)
             }
           }
-          if (!current) {
-            // Broadcasts also include other chats. Only the send receipt can
-            // identify which echoes belong to this new conversation.
-            firstEchoes.current?.push(msg)
-          } else if (msg.conversation_id === current && msg.role !== 'assistant') {
+          if (msg.conversation_id === current && msg.role !== 'assistant') {
             setMessages((prev) => {
               const existing = prev.findIndex((item) => item.id === msg.id)
               if (existing === -1) return [...prev, msg]
@@ -699,9 +701,23 @@ export default function ChatScreen({
         default:
           break
       }
-    })
-    return off
-  }, [applyTaskSnapshot, hydrateActiveTask, onNavigate, refreshApprovalPreset, refreshCommandCatalog, refreshConversations, refreshRuntimeStatus, scheduleStreamReveal, stopStreamReveal])
+    },
+    [applyTaskSnapshot, hydrateActiveTask, onNavigate, refreshApprovalPreset, refreshCommandCatalog, refreshConversations, refreshRuntimeStatus, scheduleStreamReveal, stopStreamReveal]
+  )
+
+  useEffect(() => collieClient.on((event) => {
+    // A first turn can finish (including a provider error with no answer)
+    // before the send receipt identifies which chat owns the blank view.
+    if (
+      firstEvents.current &&
+      (event.type === 'message' || event.type === 'error' ||
+        (event.type === 'thinking' && isTerminalThinking(event.state))) &&
+      event.conversation_id
+    ) {
+      firstEvents.current.push(event)
+    }
+    handleChatEvent(event)
+  }), [handleChatEvent])
 
   const activeThinking: ThinkingState | null = activeId
     ? (thinkingMap[activeId] ?? null)
@@ -845,8 +861,8 @@ export default function ChatScreen({
       streamDisplayRef.current = ''
       setStreamText('')
       setStreaming(true)
-      const echoes: CollieMessage[] | null = conversationId ? null : []
-      firstEchoes.current = echoes
+      const pending: FirstTurnEvent[] | null = conversationId ? null : []
+      firstEvents.current = pending
       try {
         const { conversation_id, command_handled } = await collieClient.chat(
           conversationId,
@@ -862,10 +878,8 @@ export default function ChatScreen({
           } else {
             activeIdRef.current = conversation_id
             setActiveId(conversation_id)
-            if (echoes) {
-              const own = echoes.filter(msg => msg.conversation_id === conversation_id)
-              setMessages(own)
-              if (own.some(msg => msg.role === 'assistant')) setStreaming(false)
+            for (const event of pending ?? []) {
+              if (event.conversation_id === conversation_id) handleChatEvent(event)
             }
           }
         }
@@ -891,13 +905,14 @@ export default function ChatScreen({
         })
         return false
       } finally {
-        if (firstEchoes.current === echoes) firstEchoes.current = null
+        if (firstEvents.current === pending) firstEvents.current = null
       }
     },
     [
       currentProject,
       executionMode,
       fileAccessScope,
+      handleChatEvent,
       isWorkActive,
       runtimeStatus.configured,
       openConversation,

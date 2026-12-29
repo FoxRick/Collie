@@ -329,6 +329,46 @@ describe('ChatScreen starter-conversation opening', () => {
     expect(container.textContent).toContain('First message')
   })
 
+  it.each([
+    { id: 'fresh', details: true },
+    { id: 'fresh', details: false },
+    { id: 'background', details: true }
+  ])('routes a $id failure before the first receipt (details $details)', async ({ id, details }) => {
+    const navigate = vi.fn()
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={navigate} onRedoOnboarding={vi.fn()} />)
+    })
+    let acknowledge!: () => void
+    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
+      acknowledge = () => resolve({ conversation_id: 'fresh' })
+    }))
+    let accepted!: Promise<boolean>
+    act(() => { accepted = hooks.input().onSend('First message', []) })
+    await act(async () => {
+      const emit = hooks.listener()
+      emit({ type: 'message', conversation_id: 'fresh', message: {
+        id: 'request', conversation_id: 'fresh', role: 'user', content: 'First message',
+        created_at: starterConversation.created_at
+      } })
+      emit({ type: 'thinking', conversation_id: id, state: 'error', phrase: '', pet_animation: 'concerned' })
+      if (details) emit({ type: 'error', conversation_id: id, message: 'Check your provider',
+        recovery_action: 'open_provider_settings' })
+    })
+    expect(container.textContent).not.toContain('Check your provider')
+    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    expect(container.textContent).toContain('First message')
+    expect(hooks.input().busy).toBe(id !== 'fresh')
+    const recovery = [...container.querySelectorAll('button')].find(b => b.textContent === 'Open provider settings')
+    if (id === 'fresh' && details) {
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe('Check your provider')
+      act(() => recovery!.click())
+      expect(navigate).toHaveBeenCalledWith('settings')
+    } else {
+      expect(container.textContent).not.toContain('Check your provider')
+      expect(recovery).toBeUndefined()
+    }
+  })
+
   it.each(['send', 'command', 'failed send', 'failed steer'])(
     'keeps the selected chat and stream after a late %s result', async (result) => {
       const conversations = ['A', 'B'].map(id => ({
