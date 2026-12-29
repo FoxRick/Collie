@@ -18,6 +18,8 @@ extraResources:
   - from: .electron-bundle/build-provenance.json
     to: collie-build-provenance.json
 win:
+  # Re-signing this third-party runtime would change its verified wheel digest.
+  signExts: ['!site-packages\playwright\driver\node.exe', '!site-packages/playwright/driver/node.exe']
   # Match the supported interface languages, including Chromium regional variants.
   electronLanguages: [en-US, en-GB, de, es, es-419, fr, ja]
   icon: build/icon.ico

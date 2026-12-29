@@ -13,7 +13,8 @@ export async function configureWindowsNode(env: NodeJS.ProcessEnv, core: string)
   if (hash.digest('hex') !== nodeDigest) throw new Error('Unexpected Node executable')
 
   // Windows names are case-insensitive, but a spread copy of process.env is not.
-  const path = env.PATH ?? env.Path ?? ''
+  const pathKey = Object.keys(env).find((key) => /^path$/i.test(key))
+  const path = env.PATH ?? (pathKey && env[pathKey])
   for (const key of Object.keys(env)) {
     if (/^(path|playwright_nodejs_path|node_options|node_path)$/i.test(key)) delete env[key]
   }

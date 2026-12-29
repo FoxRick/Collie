@@ -1,5 +1,15 @@
 # Windows release artifact validation
 
+Windows uses the Node executable and license from the pinned Playwright wheel
+for browser automation and local MCP servers. The probe server remains in
+`mcp-runtime/servers`. Leave `COLLIE_NODE_EXE` unset for Windows builds.
+The builder preserves the original Playwright Node bytes when signing the app.
+When upgrading Playwright, verify the Windows x64 executable and its license
+and update the SHA-256 pins in `collie-core/collie_core/services/packaged_probe.py`
+and `collie-ui/src/main/python-environment.ts` and the launcher test together.
+Run `npm run smoke:packaged-core` in `collie-ui` against the unpacked build.
+Check both the packaged MCP probe and browser startup without a system Node.
+
 Each alpha candidate must be built once from a clean, committed checkout into
 an empty version-and-commit-specific directory. `npm run dist` writes the
 validated candidate to `collie-ui/dist/release-<version>-<commit>/`. Never use

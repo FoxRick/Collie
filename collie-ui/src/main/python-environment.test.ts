@@ -1,7 +1,8 @@
+import { createHash } from 'crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { configureWindowsNode, coreArguments, inspectDevPythonEnvironment } from './python-environment'
 
 describe('development Python environment inspection', () => {
@@ -54,6 +55,23 @@ it('rejects missing or modified shared Node even with alternate executables on P
     writeFileSync(join(driver, 'node.exe'), 'modified')
     await expect(configureWindowsNode(env, core)).rejects.toThrow(/Unexpected Node/)
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('puts verified Node first while preserving the Windows search path regardless of case', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'collie-path-'))
+  const driver = join(root, 'python', 'Lib', 'site-packages', 'playwright', 'driver')
+  const digest = vi.spyOn(Object.getPrototypeOf(createHash('sha256')), 'digest')
+    .mockReturnValueOnce('d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5')
+  try {
+    mkdirSync(driver, { recursive: true })
+    writeFileSync(join(driver, 'node.exe'), 'fixture')
+    const env = { PaTh: 'previous', Node_Options: 'unset', node_PATH: 'unset', playwright_nodejs_path: 'unset' }
+    await configureWindowsNode(env, root)
+    expect(env).toEqual({ PATH: driver + ';previous', PLAYWRIGHT_NODEJS_PATH: join(driver, 'node.exe') })
+  } finally {
+    digest.mockRestore()
     rmSync(root, { recursive: true, force: true })
   }
 })

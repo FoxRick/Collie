@@ -286,6 +286,10 @@ function stageMcpRuntimeWindows() {
     fail('Windows uses the reviewed Playwright Node runtime. Unset COLLIE_NODE_EXE.')
   }
   const runtimeRoot = join(stageParent, 'mcp-runtime')
+  const rel = relative(uiRoot, runtimeRoot)
+  if (!rel || rel.startsWith(`..${sep}`) || rel === '..') {
+    fail(`Refusing to reset MCP staging path outside the UI repository: ${runtimeRoot}`)
+  }
   if (isSymbolicLink(runtimeRoot)) fail('Refusing a linked MCP staging directory.')
   rmSync(runtimeRoot, { recursive: true, force: true })
   copyTree(
