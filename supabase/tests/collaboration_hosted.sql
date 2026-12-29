@@ -229,6 +229,34 @@ end $$;
 insert into hosted_validation_results values('zero_deletion_without_all_receipts',true);
 reset role;
 
+-- Keep the bearer value inside this transaction and out of validation output.
+set local role authenticated;
+do $$
+declare
+  sid uuid := gen_random_uuid();
+  issue jsonb;
+  payload jsonb := jsonb_build_object('session_id',sid,'audience_consent',true,
+    'membership_revision',1,'audience_policy_version',1);
+begin
+  perform set_config('request.jwt.claim.sub','a1000000-0000-4000-8000-000000000001',true);
+  perform public.collaboration_command('create_session',jsonb_build_object(
+    'org_id','a2000000-0000-4000-8000-000000000001','session_id',sid));
+  issue := public.collaboration_command('create_link',payload);
+  perform set_config('request.jwt.claim.sub','a1000000-0000-4000-8000-000000000003',true);
+  payload := jsonb_build_object('token',issue->>'token','audience_consent',true,
+    'membership_revision',1,'audience_policy_version',1);
+  perform public.collaboration_command('preview_link',payload);
+  if exists(select 1 from public.collaboration_sessions where session_id=sid)
+    then raise exception 'preview granted access'; end if;
+  perform public.collaboration_command('join_link',payload);
+  if (public.collaboration_command('join_link',payload)->>'already_joined') is distinct from 'true'
+    or not exists(select 1 from public.collaboration_sessions where session_id=sid)
+    or exists(select 1 from public.collaboration_org_members where org_id='a2000000-0000-4000-8000-000000000001')
+    then raise exception 'incorrect invitation scope'; end if;
+end $$;
+insert into hosted_validation_results values('session_only_link_redemption',true);
+reset role;
+
 -- Verify real pgcrypto produced the canonical SHA-256 archive digest.
 do $$
 declare bad bigint;
