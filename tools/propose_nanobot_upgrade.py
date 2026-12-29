@@ -33,12 +33,13 @@ def github(path, **payload):
 def checklist(version, sha, run):
     return f"""Review [upstream v{version}](https://github.com/HKUDS/nanobot/releases/tag/v{version}).
 [Windows and Linux candidate checks]({run}) used base {sha} and both proposed pins.
-**Release blocked until a maintainer regenerates and reviews the Windows production lock.**
+**Release blocked until a maintainer regenerates and reviews all three production locks.**
 
 - [ ] On Windows x64 CPython 3.12, resolve a fresh wheel directory and run `python -I tools/build_upstream_lock.py WHEEL_DIRECTORY`. Review and commit `tools/build_upstream_win_amd64_cp312.txt`.
 - [ ] In a fresh Windows build venv run `python -I tools/build_upstream.py --install --production` to verify the locked wheel and dependencies.
 
 - [ ] Verify the source tag, PyPI wheel hashes, license, security and migration notes.
+- [ ] Repeat the wheel download, lock generation and clean production install on Linux x64 and macOS arm64 with CPython 3.11.
 - [ ] Compare platform dependency locks, new tools, defaults and permissions.
 - [ ] Update [feature adoption decisions](docs/engineering/architecture/nanobot-coverage.md) and record adapter changes and temporary patches.
 - [ ] Test denial, cancellation, private data handling and connector revocation with synthetic accounts.

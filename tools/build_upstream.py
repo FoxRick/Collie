@@ -1,12 +1,13 @@
 """Run from a fresh collie-core/.venv or .venv-next with python -I.
 
 --install resolves app and test dependencies without installing Collie.
---install --production uses the Windows x64 CPython 3.12 hash lock on Windows.
+--install --production uses a platform-specific wheel hash lock.
 --build checks the standard Collie wheel. --stage checks the bundled interpreter.
 """
 
 import argparse
 import hashlib
+import platform
 import re
 import subprocess
 import sys
@@ -69,13 +70,23 @@ def install(production=False):
     wheel, version, digest = reviewed_wheel()
     project = CONFIG["project"]
     requirements = [str(wheel), *project["dependencies"]]
+    lock = LOCK
     if production and sys.platform == "win32":
         if sys.version_info[:2] != (3, 12) or sysconfig.get_platform() != "win-amd64":
             raise RuntimeError("Windows production requires CPython 3.12 x64")
-        if f"nanobot-ai=={version} --hash=sha256:{digest}" not in LOCK.read_text().splitlines():
-            raise RuntimeError("Windows lock does not contain the reviewed wheel")
-        requirements = ["--only-binary=:all:", "--require-hashes", "-r", str(LOCK)]
-    elif not production:
+    elif production:
+        target = {
+            ("linux", "x86_64"): "linux_x86_64",
+            ("darwin", "arm64"): "macos_arm64",
+        }.get((sys.platform, platform.machine()))
+        if not target or sys.version_info[:2] != (3, 11):
+            raise RuntimeError("Expected Linux x64 or macOS arm64 CPython 3.11")
+        lock = ROOT / f"tools/build_upstream_{target}_cp311.txt"
+    if production:
+        if f"nanobot-ai=={version} --hash=sha256:{digest}" not in lock.read_text().splitlines():
+            raise RuntimeError("Production lock does not contain the reviewed wheel")
+        requirements = ["--only-binary=:all:", "--require-hashes", "-r", str(lock)]
+    else:
         requirements.extend(project["optional-dependencies"]["dev"])
         requirements.extend(CONFIG["build-system"]["requires"])
     subprocess.run([*pip, "install", *requirements], check=True)

@@ -17,7 +17,7 @@ on:
       - 'tools/test_nanobot_profile.py'
       - 'tools/test_nanobot_migration.py'
       - 'tools/build_upstream*.py'
-      - 'tools/build_upstream_win_amd64_cp312.txt'
+      - 'tools/build_upstream_*.txt'
       - 'collie-core/pyproject.toml'
       - 'collie-core/collie_core/**'
       - 'collie-core/tests/collie/**'
@@ -26,6 +26,24 @@ permissions:
   contents: read
 
 jobs:
+  production:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m venv .venv-next
+          .venv-next/bin/python -I tools/build_upstream.py --install --production
+
   discover:
     runs-on: ubuntu-latest
     timeout-minutes: 5
