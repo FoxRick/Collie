@@ -204,7 +204,7 @@ OWNED_TABLES: dict[str, frozenset[str]] = {
             "subagents",
         }
     ),
-    "conversations": frozenset({"conversations", "messages"}),
+    "conversations": frozenset({"conversations", "messages", "conversation_branches", "branch_request_tombstones"}),
     "life": frozenset(
         {
             "people",
