@@ -73,6 +73,19 @@ describe('required account onboarding', () => {
     }
   })
 
+  it('retains a pending invitation across a failed sign-in and retry', async () => {
+    const pendingInvite = vi.fn().mockResolvedValue('local-reference')
+    Object.assign(window.account, { pendingInvite })
+    startSignIn.mockRejectedValueOnce(new Error('Cancelled'))
+    await render()
+    await click('Sign in or create an account')
+    expect(container.textContent).toContain('Invitation saved for review')
+    await click('Sign in or create an account')
+    expect(startSignIn.mock.calls).toEqual([[], []])
+    await act(async () => notify(true))
+    expect(container.textContent).toContain('Choose your model')
+  })
+
   it('opens for an existing desktop session without browser sign-in', async () => {
     desktopAccess.mockResolvedValue(true)
     await render()

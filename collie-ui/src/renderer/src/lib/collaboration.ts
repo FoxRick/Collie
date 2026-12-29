@@ -1,3 +1,4 @@
+import type { InviteActions } from '../../../shared/collaboration'
 import type { LocalCollaborationEvent } from './ipc'
 
 export interface CollaborationMember {
@@ -43,6 +44,8 @@ export interface CollaborationSession {
   organization_id: string
   status: string
   revision?: number
+  joined_by_link?: boolean
+  has_link_members?: boolean
   membership_revision?: number
   members?: CollaborationMember[]
   unread?: number
@@ -132,13 +135,13 @@ export function retainOptimisticEvent<T extends { sync_status?: string }>(
   return [...events, { ...event, sync_status: event.sync_status || 'pending' }]
 }
 
-export interface CollaborationFacade {
+export interface CollaborationFacade extends InviteActions {
   bootstrap: () => Promise<CollaborationBootstrap>
   createOrganization: (name: string) => Promise<unknown>
   createSession: (
     orgId: string,
     title: string
-  ) => Promise<{ session?: CollaborationSession }>
+  ) => Promise<{ session?: CollaborationSession; session_id?: string }>
   invite: (
     sessionId: string,
     memberId: string,

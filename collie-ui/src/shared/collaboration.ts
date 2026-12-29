@@ -41,7 +41,18 @@ export interface StoredSharedDraft extends SharedDraft {
   state: 'ready_for_review' | 'lease_lost'
 }
 
-export interface CollaborationBridge {
+export type InvitePreview =
+  | { joined: true; sessionId: string }
+  | { joined: false; receipt: string; participants: number; expires: string }
+
+export interface InviteActions {
+  copyInvite(session: string, revision: number, accepted: boolean): Promise<string>
+  revokeInvite(session: string): Promise<void>
+  previewInvite(id: string): Promise<InvitePreview>
+  joinInvite(receipt: string, accepted: boolean): Promise<string>
+}
+
+export interface CollaborationBridge extends InviteActions {
   bootstrap(): Promise<unknown>
   createOrganization(name: string): Promise<unknown>
   inviteOrganization(

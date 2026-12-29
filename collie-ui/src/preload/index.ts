@@ -183,6 +183,14 @@ const accountApi = {
     ipcRenderer.invoke('account:inference-status'),
   useInference: (): Promise<{ configured: boolean; error?: string }> =>
     ipcRenderer.invoke('account:use-inference'),
+  pendingInvite: (): Promise<string | null> => ipcRenderer.invoke('account:pending-invite'),
+  stageInvite: (url: string): Promise<string> => ipcRenderer.invoke('account:stage-invite', url),
+  dismissInvite: (id: string): Promise<void> => ipcRenderer.invoke('account:dismiss-invite', id),
+  onInviteChanged: (callback: () => void): (() => void) => {
+    const listener = (): void => callback()
+    ipcRenderer.on('account:invite-changed', listener)
+    return () => ipcRenderer.removeListener('account:invite-changed', listener)
+  },
   desktopAccess: (): Promise<boolean> => ipcRenderer.invoke('account:desktop-access'),
   onDesktopAccessChanged: (callback: (allowed: boolean) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, allowed: boolean): void => callback(allowed)
@@ -204,6 +212,10 @@ const accountApi = {
   syncRestore: (deviceId: string): Promise<void> =>
     ipcRenderer.invoke('account:sync-restore', deviceId),
   collaboration: {
+    copyInvite: (id, revision, accepted) => ipcRenderer.invoke('collaboration:copy-link', id, revision, accepted),
+    revokeInvite: (id) => ipcRenderer.invoke('collaboration:revoke-link', id),
+    previewInvite: (id) => ipcRenderer.invoke('collaboration:preview-link', id),
+    joinInvite: (receipt, accepted) => ipcRenderer.invoke('collaboration:join-link', receipt, accepted),
     bootstrap: () => ipcRenderer.invoke('collaboration:bootstrap'),
     createOrganization: (name: string) => ipcRenderer.invoke('collaboration:create-organization', name),
     inviteOrganization: (organizationId: string, userId: string, displayName: string) => ipcRenderer.invoke('collaboration:invite-organization', organizationId, userId, displayName),

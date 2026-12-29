@@ -1,5 +1,8 @@
 appId: com.collie.app
 productName: Collie
+protocols:
+  - name: Collie invitations
+    schemes: [collie]
 directories:
   output: dist
   buildResources: build
