@@ -1,21 +1,77 @@
-"""Joined, text-only agent runs owned by the requesting desktop turn."""
+"""Joined, isolated agent runs owned by the requesting desktop turn."""
 
 import asyncio
 import json
+import operator
 from contextvars import Context
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 
 from loguru import logger
 
 from nanobot.agent.runner import AgentRunSpec
 from nanobot.agent.subagent import SubagentManager
+from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.utils.llm_runtime import LLMRuntime
 
 ATTEMPT_SECONDS = 60
+PLAN_PROMPT = (
+    "Divide the goal into 2 to 4 independent, self-contained writing or analysis tasks. "
+    "Include all relevant facts in each task. No browsing, file access or external actions. "
+    "Return only a JSON array of short task strings, without markdown."
+)
+
+
+class Arithmetic(Tool):
+    name = "calculate"
+    description = "Calculate a sum, difference, product or quotient of two numbers."
+    read_only = True
+    operations = {
+        "add": operator.add,
+        "subtract": operator.sub,
+        "multiply": operator.mul,
+        "divide": operator.truediv,
+    }
+    parameters = {
+        "type": "object",
+        "properties": {
+            "operation": {"type": "string", "enum": list(operations)},
+            "left": {"type": "number"},
+            "right": {"type": "number"},
+        },
+        "required": ["operation", "left", "right"],
+        "additionalProperties": False,
+    }
+
+    async def execute(self, operation, left, right, **kwargs):
+        try:
+            a, b = Decimal(str(left)), Decimal(str(right))
+            if not a.is_finite() or not b.is_finite() or (operation == "divide" and not b):
+                return "Invalid operands."
+            return str(self.operations[operation](a, b))
+        except (InvalidOperation, KeyError, ArithmeticError):
+            return "Invalid calculation."
+
+
+def parse_plan(raw: str | None) -> list[str]:
+    try:
+        items = json.loads((raw or "").strip().removeprefix("```json").removesuffix("```"))
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(items, list) or not 2 <= len(items) <= 4:
+        return []
+    if not all(isinstance(task, str) and task.strip() for task in items):
+        return []
+    tasks = [task.strip() for task in items]
+    if len(set(tasks)) != len(tasks) or sum(map(len, tasks)) > 6000:
+        return []
+    return tasks
+
+
 WORKER_PROMPT = (
     "Complete this independent text task. Return a concise finished contribution. "
-    "You have no tools or other context. Never claim to have taken external actions."
+    "Only local arithmetic is available. You have no other context. Never claim to have taken external actions."
 )
 MERGE_PROMPT = (
     "Combine the completed tasks into one coherent deliverable in task order. "
@@ -31,10 +87,9 @@ async def run_parallel(
     slots: asyncio.Semaphore,
     progress,
     usage,
+    conversation_id: str,
 ) -> str:
     """Join before returning or propagating cancellation. Never publish child messages."""
-    states = ["queued"] * len(tasks)
-    answers: list[str | None] = [None] * len(tasks)
     local = asyncio.Semaphore(manager.max_concurrent_subagents)
 
     async def report() -> None:
@@ -46,19 +101,26 @@ async def run_parallel(
         generation = replace(
             runtime.generation, max_tokens=min(runtime.generation.max_tokens, limit)
         )
-        # No parent tools, authorizer, session, workspace, approval or bus announcement.
+        # Never inherit the parent's registry, workspace, grants or session.
+        tools = ToolRegistry()
+        worker_tools = system == WORKER_PROMPT and manager.authorizer is not None
+        if worker_tools:
+            tools.register(Arithmetic())
         spec = AgentRunSpec(
             initial_messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
             runtime=replace(runtime, generation=generation),
-            tools=ToolRegistry(),
+            tools=tools,
+            authorizer=manager.authorizer if worker_tools else None,
+            conversation_id=conversation_id,
+            fail_on_tool_error=True,
             execution_posture="read_only",
             origin="subagent",
-            max_iterations=1,
+            max_iterations=2 if worker_tools else 1,
             finalize_on_max_iterations=False,
-            max_tool_result_chars=0,
+            max_tool_result_chars=128,
             hook=usage,
         )
         try:
@@ -68,7 +130,11 @@ async def run_parallel(
             logger.warning("Parallel attempt failed ({})", type(exc).__name__)
             usage.incomplete = True
             return None
-        if result.stop_reason != "completed" or result.error or result.tools_used:
+        if (
+            result.stop_reason != "completed"
+            or result.error
+            or set(result.tools_used) - set(tools.tool_names)
+        ):
             return None
         return (result.final_content or "").strip() or None
 
@@ -83,13 +149,21 @@ async def run_parallel(
             states[index] = "done" if answers[index] else "failed"
             await report()
 
+    if len(tasks) == 1:
+        await progress(parallel_progress="Splitting your goal into independent tasks…")
+        async with slots:
+            tasks = parse_plan(await attempt(PLAN_PROMPT, tasks[0], 1024))
+        if not tasks:
+            return "I couldn't split that goal. Try listing two to four tasks separated by |."
+    states = ["queued"] * len(tasks)
+    answers: list[str | None] = [None] * len(tasks)
     await report()
     async with asyncio.TaskGroup() as group:
         for index, task in enumerate(tasks):
             group.create_task(worker(index, task), context=Context())
 
     completed = [
-        {"number": i, "task": task, "draft": answer[:5000]}
+        {"number": i, "task": task, "draft": answer}
         for i, (task, answer) in enumerate(zip(tasks, answers, strict=True), 1)
         if answer
     ]

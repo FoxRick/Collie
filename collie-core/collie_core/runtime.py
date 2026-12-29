@@ -1672,6 +1672,7 @@ class CollieRuntime:
                         self._parallel_slots,
                         on_progress,
                         usage,
+                        conversation_id,
                     )
                     session = loop.sessions.get_or_create(session_key)
                     session.add_message("user", content)

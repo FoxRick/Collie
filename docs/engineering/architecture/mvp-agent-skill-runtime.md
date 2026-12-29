@@ -23,15 +23,15 @@ review, or background context maintenance.
 The desktop `/parallel` command explicitly authorizes extra model calls for
 independent text tasks. The parent holds the existing session lock and
 declines a batch while a specialist is active there. Each child runs with
-a fresh context and empty tool registry. The synthesis step also has no
-tools. This excludes competing writes and approval inheritance by design.
+a fresh context and a read-only calculator behind the approval broker.
+Planning and synthesis have no tools. This excludes competing writes and approval inheritance by design.
 
 The runtime shares three slots across batches, including synthesis. Each
 batch also observes the configured specialist limit. Up to four workers get
 two attempts each, then one synthesis run can follow. Each attempt has a
-60-second timeout and one runner iteration with the standard bounded
-provider retry policy. Requested output limits are 1,024 tokens per worker
-attempt and 2,048 for synthesis, or the configured limit when lower.
+60-second timeout and up to two worker iterations with bounded provider
+retries. A single goal adds one planning call before workers start.
+Requested output limits are 1,024 tokens per planning or worker call and 2,048 for synthesis, or the configured limit when lower.
 Only the command and final reply enter session history. Progress uses
 the existing thinking event and ends with the owning IPC turn.
 

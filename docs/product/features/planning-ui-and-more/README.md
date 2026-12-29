@@ -5,10 +5,11 @@
 
 ## Parallel text tasks
 
-In a desktop chat, choose `/parallel` from the command menu or type
+In a desktop chat, choose Parallel agents and describe one goal for Collie to split.
+To assign specific tasks, type
 `/parallel Draft a picnic menu | Suggest outdoor games`. Give each helper
 a self-contained task. Use two to four tasks and at most 6,000 characters
-in total. Each helper sees its own text only. Files, tools, chat history,
+in total. Each helper sees its own text only. Only local arithmetic is available. Files, other tools, chat history,
 and actions requiring approval are unavailable. Ordinary messages keep the
 usual single-turn behavior.
 

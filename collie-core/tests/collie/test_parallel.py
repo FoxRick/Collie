@@ -100,8 +100,8 @@ async def test_join_overlap_progress_isolation_and_budget(desktop):
     assert d.runtime.db.usage_this_month() == {"messages": 1, "tokens": 50}
     assert d.model.peak == 3
     assert len(d.model.calls) == 5
-    for call in d.model.calls:
-        assert not call["tools"]
+    for call in d.model.calls[:-1]:
+        assert [t["function"]["name"] for t in call["tools"]] == ["calculate"]
         assert len(call["messages"]) == 2
     assert [c["max_tokens"] for c in d.model.calls] == [1024] * 4 + [2048]
     assert [item["number"] for item in json.loads(d.model.prompts[-1])] == [1, 2, 3, 4]
@@ -189,6 +189,61 @@ async def test_shared_capacity_and_independent_cancellation(desktop):
     ] == [other]
 
 
+async def test_automatic_plan_and_complete_fallback(desktop):
+    d = desktop
+    long = "a" * 5300 + "LAST"
+    d.model.chat_with_retry = AsyncMock(
+        side_effect=[
+            LLMResponse('["first","second"]'),
+            LLMResponse(long),
+            LLMResponse("short"),
+            ValueError("merge unavailable"),
+        ]
+    )
+    await (await d.submit("/parallel plan a launch"))
+    assert any(long in e.get("message", {}).get("content", "") for e in d.events)
+    calls = d.model.chat_with_retry.await_args_list
+    assert len(calls) == 4
+    assert not calls[0].kwargs["tools"] and not calls[-1].kwargs["tools"]
+    assert long in calls[-1].kwargs["messages"][-1]["content"]
+
+
+async def test_invalid_plan_stops_before_workers(desktop):
+    d = desktop
+    d.model.chat_with_retry = AsyncMock(return_value=LLMResponse('["same", "same"]'))
+    await (await d.submit("/parallel make an outline"))
+    assert d.model.chat_with_retry.await_count == 1
+    assert any("couldn't split" in e.get("message", {}).get("content", "") for e in d.events)
+
+
+async def test_calculator_round_trip(desktop):
+    d = desktop
+
+    async def respond(**kwargs):
+        last = kwargs["messages"][-1]
+        if last["role"] == "tool":
+            assert "42" in last["content"]
+            return LLMResponse("calculated 42")
+        if last["content"] == "multiply":
+            return LLMResponse(
+                None,
+                finish_reason="tool_calls",
+                tool_calls=[
+                    ToolCallRequest(
+                        "mul", "calculate", {"left": 6, "right": 7, "operation": "multiply"}
+                    )
+                ],
+            )
+        return LLMResponse("draft")
+
+    d.model.chat_with_retry = AsyncMock(side_effect=respond)
+    await (await d.submit("/parallel multiply | summarize"))
+    assert (
+        "calculated 42"
+        in d.model.chat_with_retry.await_args_list[-1].kwargs["messages"][1]["content"]
+    )
+
+
 async def test_timeout_has_bounded_retries(desktop, monkeypatch):
     d = desktop
     monkeypatch.setattr("collie_core.subagents.parallel.ATTEMPT_SECONDS", 0)
@@ -202,7 +257,7 @@ async def test_invalid_input_and_ordinary_turn(desktop, monkeypatch):
     d = desktop
     direct = AsyncMock(return_value=SimpleNamespace(content="ordinary"))
     monkeypatch.setattr(d.runtime.loop, "process_direct", direct)
-    for args in ("one", "one || two", "1|2|3|4|5", "x" * 6000 + "|y"):
+    for args in ("", "one || two", "1|2|3|4|5", "x" * 6000 + "|y"):
         assert await d.submit("/parallel " + args) is None
     assert await d.submit("/parallel one | two", attachments=[{}]) is None
     direct.assert_not_awaited()

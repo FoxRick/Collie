@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   Mic,
   Paperclip,
+  Split,
   Plus,
   ShieldCheck,
   Square,
@@ -681,6 +682,21 @@ export default function ChatInput({
         >
           <Paperclip size={17} />
         </button>
+        {commandCatalog?.commands?.some(item => item.name === 'parallel') && !steering && (
+          <button
+            type="button"
+            className="composer-tool"
+            title={parallel ? 'Use one agent' : 'Split a goal between parallel agents'}
+            aria-label="Parallel agents"
+            aria-pressed={parallel}
+            disabled={busy || attachments.length > 0 || (!parallel && text.trimStart().startsWith('/'))}
+            onClick={() => chooseCommand(parallel
+              ? text.trimStart().replace(/^\/parallel\s*/i, '')
+              : '/parallel ' + text)}
+          >
+            <Split size={17} />
+          </button>
+        )}
         <textarea
           ref={textareaRef}
           rows={3}
@@ -763,7 +779,7 @@ export default function ChatInput({
       </div>
       {parallel && (
         <p className="parallel-hint">
-          Separate 2–4 tasks with |. Each helper sees only its own text and has no tools.
+          Give me one goal to split or separate 2–4 tasks with |. Helpers use only their task and a calculator.
           I’ll retry failed tasks once and combine the results. Extra model usage applies.
         </p>
       )}
