@@ -136,6 +136,14 @@ class ApprovalBroker:
             raise PermissionDeniedError("This shared run is no longer authorized on this device.")
         await self._enforce_plan_change(context, request)
 
+        # Waiting for the user can span scope changes and new deny rules.
+        # An approval applies only to the operation originally displayed.
+        if classify_tool(tool, str(tool_call.name), params) != request:
+            raise PermissionDeniedError("The action changed during approval. Please try again.")
+        current = self.evaluator.evaluate(context, request)
+        if current.effect == Effect.DENY:
+            raise PermissionDeniedError(current.reason)
+
     async def resolve(
         self,
         request_id: str,

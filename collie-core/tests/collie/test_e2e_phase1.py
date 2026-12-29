@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import websockets
 from aiohttp import web
+from loguru import logger
 
 from collie_core.db import CollieDB
 from collie_core.runtime import CollieRuntime
@@ -112,6 +113,8 @@ async def test_rejected_key_through_runtime_and_ipc(tmp_path, monkeypatch):
     db.upsert_provider("custom", name="Test", auth_type="api_key", is_default=True)
     runtime = CollieRuntime(port=_free_port(), db=db)
     await runtime.ipc.start()
+    diagnostics = []
+    sink = logger.add(diagnostics.append, format="{message}")
     try:
         async with websockets.connect(f"ws://127.0.0.1:{runtime.ipc.port}") as ws:
             await ws.recv()
@@ -141,10 +144,13 @@ async def test_rejected_key_through_runtime_and_ipc(tmp_path, monkeypatch):
             else:
                 pytest.fail("Provider failure never reached the client")
             await asyncio.gather(*list(runtime.ipc._background_tasks))
+            assert "synthetic-secret" not in "".join(diagnostics)
+            assert "request-id-123" not in "".join(diagnostics)
             assert conv_id
             assert db.get_conversation(conv_id)["title"] == "Hello"
             assert [m["role"] for m in db.get_messages(conv_id)] == ["user"]
     finally:
+        logger.remove(sink)
         await runtime._shutdown_loop()
         await runtime.ipc.stop()
         db.close()

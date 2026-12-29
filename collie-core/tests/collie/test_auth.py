@@ -379,7 +379,8 @@ def test_cancelled_oauth_attempt_closes_callback_server(
     assert closed == ["shutdown", "close"]
 
 
-def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLLIE_HOME", str(tmp_path / ".collie"))
     from collie_core.db import CollieDB
     from collie_core.runtime import CollieRuntime
@@ -396,9 +397,29 @@ def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(collie_auth, "get_chatgpt_token", lambda: token)
     runtime.db.set_setting("provider.auth", "chatgpt-oauth")
     provider = runtime._provider_override()
-    assert type(provider).__name__ == "OpenAICodexProvider"
-    assert provider._token_loader() is token
-    runtime.db.close()
+    from nanobot.providers import openai_codex_provider as codex
+
+    assert isinstance(provider, codex.OpenAICodexProvider)
+    calls = []
+
+    async def send(url, headers, body, **kwargs):
+        calls.append(headers)
+        if hasattr(codex, "ResponsesBackend"):
+            return codex.LLMResponse(content="verified")
+        return "verified", [], "stop", {}, None
+
+    monkeypatch.setattr(codex, "_request_codex", send)
+    monkeypatch.setattr(codex, "get_codex_token", lambda **kwargs: pytest.fail("CLI token read"))
+    try:
+        response = await provider.chat(messages=[{"role": "user", "content": "fixture"}])
+        assert response.content == "verified"
+        assert len(calls) == 1
+        assert calls[0]["Authorization"] == f"Bearer {token.access}"
+        assert calls[0]["chatgpt-account-id"] == token.account_id
+    finally:
+        if hasattr(provider, "aclose"):
+            await provider.aclose()
+        runtime.db.close()
 
 
 # -- B3: OAuth tokens encrypted at rest (DPAPI) ---------------------------------

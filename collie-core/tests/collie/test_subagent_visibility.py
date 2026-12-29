@@ -8,18 +8,17 @@ import socket
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 import websockets
+from nanobot.providers.base import LLMProvider
 
 from collie_core.db import CollieDB
+from collie_core.engine.metadata import upstream_active
+from collie_core.engine.outbound import InboundMessage, MessageBus, OutboundMessage
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.runtime import CollieRuntime
-from nanobot.agent.loop import AgentLoop
-from nanobot.bus.events import InboundMessage, OutboundMessage
-from nanobot.bus.queue import MessageBus
-from nanobot.providers.base import GenerationSettings
 
 
 def _free_port() -> int:
@@ -194,18 +193,18 @@ async def test_shutdown_freezes_intake_before_queued_messenger_dispatch(
     db = CollieDB(home / "collie.db")
     runtime = CollieRuntime(port=_free_port(), db=db)
 
-    provider = MagicMock()
-    provider.get_default_model.return_value = "test-model"
-    provider.generation = GenerationSettings()
-    loop = AgentLoop(
-        bus=MessageBus(),
-        provider=provider,
-        workspace=runtime.workspace,
-        model="test-model",
-    )
-    loop._connect_mcp = AsyncMock()
-    loop.close_mcp = AsyncMock()
-    loop._dispatch = AsyncMock()
+    class OfflineProvider(LLMProvider):
+        def get_default_model(self):
+            return "test-model"
+
+        async def chat(self, *args, **kwargs):
+            raise AssertionError("Queued messenger input reached the provider during shutdown")
+
+    provider = OfflineProvider(provider_name="offline") if upstream_active() else OfflineProvider()
+    monkeypatch.setattr(runtime, "_provider_override", lambda: provider)
+    loop = runtime._build_loop()
+    dispatch = AsyncMock()
+    monkeypatch.setattr(loop, "_dispatch_inbound" if upstream_active() else "_dispatch", dispatch)
     runtime.loop = loop
     runtime._loop_task = asyncio.create_task(loop.run())
 
@@ -220,7 +219,7 @@ async def test_shutdown_freezes_intake_before_queued_messenger_dispatch(
     )
     await runtime._shutdown_loop()
 
-    loop._dispatch.assert_not_awaited()
+    dispatch.assert_not_awaited()
     assert loop._active_tasks == {}
     assert runtime._loop_task is None
     assert runtime.loop is None
@@ -258,7 +257,7 @@ async def test_outbound_consumer_artifact_event_reaches_messenger_dispatch(
     monkeypatch.setattr(runtime.messengers, "dispatch", capture_dispatch)
     monkeypatch.setattr(runtime.ipc, "broadcast", capture_broadcast)
 
-    from nanobot.bus.outbound_events import ArtifactEvent, outbound_message_for_event
+    from collie_core.engine.outbound import ArtifactEvent, outbound_message_for_event
 
     task = asyncio.create_task(runtime._consume_outbound())
     try:

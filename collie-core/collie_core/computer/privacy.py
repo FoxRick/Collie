@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+OMITTED = "[Computer observation omitted; obtain fresh state before acting.]"
+
 
 def compact_computer_context(messages):
     """Keep only the latest native result in the model copy, preserving call pairs."""
@@ -29,37 +31,59 @@ def compact_computer_context(messages):
     return updated
 
 
-def redact_computer_history(payload):
-    result = deepcopy(payload)
-    call_ids = set()
+def _computer_call(item):
+    function = item.get("function")
+    return isinstance(function, dict) and function.get("name") == "computer"
 
-    def collect(node):
-        if isinstance(node, list):
-            for child in node:
-                collect(child)
-        elif isinstance(node, dict):
-            for call in node.get("tool_calls") or []:
-                if not isinstance(call, dict):
-                    continue
-                function = call.get("function")
-                if isinstance(function, dict) and function.get("name") == "computer":
-                    call_ids.add(call.get("id"))
-                    function["arguments"] = '{"operation":"status"}'
-            for child in node.values():
-                collect(child)
 
-    def redact(node):
-        if isinstance(node, list):
-            for child in node:
-                redact(child)
-        elif isinstance(node, dict):
-            if node.get("role") == "tool" and node.get("tool_call_id") in call_ids:
-                node["content"] = (
-                    "[Computer observation omitted; obtain fresh state before acting.]"
-                )
-            for child in node.values():
-                redact(child)
+def _objects(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _objects(child)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _objects(item)
 
-    collect(result)
-    redact(result)
-    return result
+
+def has_computer(value):
+    return any(
+        _computer_call(item)
+        or (
+            item.get("name") == "computer"
+            and (item.get("role") == "tool" or item.get("type") == "function_call")
+        )
+        for item in _objects(value)
+    )
+
+
+def redact_computer_history(value):
+    """Handle both paired messages and standalone checkpoint copies of pending calls."""
+    safe = deepcopy(value)
+    ids = set()
+    for item in _objects(safe):
+        if item.get("type") == "function_call" and item.get("name") == "computer":
+            ids.add(item.get("call_id"))
+            item["arguments"] = '{"operation":"status"}'
+        if _computer_call(item):
+            call_id = item.get("id")
+            ids.add(call_id)
+            # Drop provider-specific copies of the original tool input as well.
+            item.clear()
+            item.update(
+                id=call_id,
+                type="function",
+                function={"name": "computer", "arguments": '{"operation":"status"}'},
+            )
+    for item in _objects(safe):
+        if item.get("type") == "function_call_output" and item.get("call_id") in ids:
+            item["output"] = OMITTED
+        if item.get("role") == "tool" and (
+            item.get("name") == "computer" or item.get("tool_call_id") in ids
+        ):
+            item["content"] = (
+                "Computer action interrupted. Check its effects before retrying."
+                if item.get("_recovery_interrupted")
+                else OMITTED
+            )
+    return safe

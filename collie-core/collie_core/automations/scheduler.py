@@ -220,6 +220,8 @@ class AutomationScheduler:
         self._run_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
+        if self._task and not self._task.done():
+            return
         seed_builtin_automations(self.db)
         seed_gardener_automations(self.db)
         stale_before = (datetime.now(UTC) - timedelta(minutes=5)).isoformat(timespec="seconds")
@@ -312,13 +314,57 @@ class AutomationScheduler:
             task = asyncio.create_task(self._execute_claimed(auto, run))
             self._run_tasks.add(task)
             task.add_done_callback(self._run_tasks.discard)
+            task.add_done_callback(
+                lambda done, rid=str(run["id"]): self._finish_cancelled(done, rid)
+            )
+
+    def _finish_cancelled(self, task: asyncio.Task, run_id: str) -> None:
+        # A task cancelled before it enters the semaphore never reaches its
+        # exception handler. Leave no queued claim blocking future runs.
+        if task.cancelled():
+            row = self.db.get_run(run_id)
+            if row and row["status"] in {"queued", "running"}:
+                self.db.transition_run(run_id, "interrupted", error_code="shutdown")
+
+    def _still_enabled(self, auto: dict[str, Any]) -> bool:
+        current = self.db.get_automation(auto["id"])
+        fields = (
+            "action_type",
+            "action_config",
+            "plan_id",
+            "plan_version",
+            "delivery_channels",
+            "schedule_json",
+            "timezone",
+            "schedule",
+            "routine_status",
+        )
+        return bool(
+            current
+            and current["enabled"]
+            and all(current.get(field) == auto.get(field) for field in fields)
+        )
 
     async def _execute_claimed(self, auto: dict[str, Any], run: dict[str, Any]) -> None:
         async with self._semaphore:
             run_id = str(run["id"])
+            # Claims can wait behind other jobs. Recheck revocation and edits
+            # before dispatching the original approved payload.
+            claimed = self.db.get_run(run_id)
+            if not claimed or claimed["status"] != "queued":
+                return
+            if not self._still_enabled(auto):
+                self.db.transition_run(run_id, "skipped", error_code="routine_changed")
+                return
             self.db.transition_run(run_id, "running")
-            await self._emit({"type": "run_started", "run": self.db.get_run(run_id)})
             try:
+                await self._emit({"type": "run_started", "run": self.db.get_run(run_id)})
+                active = self.db.get_run(run_id)
+                if not active or active["status"] != "running":
+                    return
+                if not self._still_enabled(auto):
+                    self.db.transition_run(run_id, "skipped", error_code="routine_changed")
+                    return
                 await self._fire(auto, mark_result=False)
             except asyncio.CancelledError:
                 self.db.transition_run(run_id, "interrupted", error_code="shutdown")

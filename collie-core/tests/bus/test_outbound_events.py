@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from nanobot.bus.events import OutboundMessage
 from nanobot.bus.outbound_events import (
-    ArtifactEvent,
     GoalStateSyncEvent,
     GoalStatusEvent,
     ProgressEvent,
@@ -13,10 +11,11 @@ from nanobot.bus.outbound_events import (
     StreamedResponseEvent,
     StreamEndEvent,
     TurnEndEvent,
-    outbound_event_from_message,
     outbound_message_for_event,
     replace_outbound_event,
 )
+
+from collie_core.engine.outbound import ArtifactEvent, OutboundMessage, outbound_event_from_message
 
 
 def test_progress_event_lives_on_outbound_message_event_field() -> None:

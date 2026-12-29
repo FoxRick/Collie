@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 from weakref import WeakValueDictionary
 
+from collie_core.engine.tool_api import Tool, ToolResult, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.skills import SkillManager
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
 
 _managers: WeakValueDictionary[str, SkillManager] = WeakValueDictionary()
 

@@ -4,12 +4,12 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from nanobot.agent.tools.context import RequestContext, request_context
 
 from collie_core.cross_session import CrossSession
 from collie_core.db import CollieDB
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.tools.cross_session import ReadChatsTool, StartChatTool, bind_cross_session
-from nanobot.agent.tools.context import RequestContext, request_context
 
 
 @pytest.mark.asyncio
@@ -103,8 +103,9 @@ async def test_committed_recall_and_idempotent_independent_handoff(tmp_path):
 async def test_handoff_runtime_executes_here_without_offering_recursive_launch(tmp_path):
     from unittest.mock import AsyncMock
 
-    from collie_core.runtime import CollieRuntime
     from nanobot.agent.tools.registry import ToolRegistry
+
+    from collie_core.runtime import CollieRuntime
 
     db = CollieDB(tmp_path / "runtime.db")
     db.create_conversation(conv_id="child")

@@ -5,15 +5,14 @@ import json
 
 import httpx
 import pytest
+from nanobot.agent.tools.registry import ToolRegistry
 
-from collie_core.connectors import remote
+from collie_core.connectors import policy, remote
 from collie_core.connectors.manager import ConnectorManager
 from collie_core.connectors.models import InstalledConnectorDefinition
 from collie_core.db import CollieDB
+from collie_core.engine.connectors import ConnectorLifecycle
 from collie_core.services.credentials import CredentialStore
-from nanobot.agent.tools import mcp as runtime
-from nanobot.agent.tools.registry import ToolRegistry
-from nanobot.config.schema import MCPServerConfig
 
 
 class EventStream(httpx.AsyncByteStream):
@@ -120,21 +119,38 @@ def test_unknown_server_real_sdk_discovers_all_pages_and_calls_tool(
 
         async def use():
             registry = ToolRegistry()
-            configs = {
-                name: MCPServerConfig.model_validate(config)
-                for name, config in manager.mcp_servers_for_config().items()
-            }
-            connections = await runtime.connect_mcp_servers(configs, registry)
+
+            def authority(account, name):
+                row = db.get_connector_tool(account, name)
+                if not row:
+                    return None
+                return policy.ConnectorToolAuthority(
+                    True,
+                    bool(row["enabled"]),
+                    row["schema_hash"],
+                    row["risk"],
+                    "important",
+                    policy.connector_tool_material_hash(
+                        name,
+                        json.loads(row["input_schema_json"]),
+                        row["description"],
+                        json.loads(row["annotations_json"]),
+                        row["risk"],
+                    ),
+                )
+
+            monkeypatch.setattr(policy, "current_connector_tool_authority", authority)
+            lifecycle = ConnectorLifecycle(registry, store)
             try:
-                assert set(connections) == {connection_id}
+                assert (await lifecycle.reload(manager.mcp_servers_for_config()))["ok"]
                 tool = registry.get(f"mcp_{connection_id}_read_second")
                 assert tool is not None
                 assert not tool.read_only
                 assert tool.permission_request({}) is not None
                 assert "read_second" in await tool.execute()
             finally:
-                for connection in connections.values():
-                    await connection.aclose()
+                await lifecycle.aclose()
+            assert not registry.tool_names
 
         asyncio.run(use())
         manager.remove(connection_id)

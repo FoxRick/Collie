@@ -2,7 +2,7 @@
 
 Instead of a companion phone app, Collie talks through the messengers the
 user already carries: Telegram, WhatsApp, Slack, and Discord. The channel
-implementations are vendored nanobot code; this manager owns:
+implementations are loaded by the engine adapter. This manager owns:
 
 - which messengers are enabled (SQLite settings) and their secrets
   (runtime-injected from the OS keychain, never persisted here),
@@ -30,17 +30,22 @@ from typing import Any
 from loguru import logger
 
 from collie_core.db import CollieDB, collie_home
-from nanobot.bus.events import InboundMessage, OutboundMessage
-from nanobot.bus.outbound_events import (
+from collie_core.engine.outbound import (
+    PAIRING_CODE_META_KEY,
+    InboundMessage,
+    MessageBus,
+    OutboundMessage,
     ProgressEvent,
     RetryWaitEvent,
     StreamDeltaEvent,
     StreamedResponseEvent,
     StreamEndEvent,
+    forget_senders,
+    load_channel_class,
     outbound_event_from_message,
+    paired_senders,
+    pending_pairings,
 )
-from nanobot.bus.queue import MessageBus
-from nanobot.pairing import PAIRING_CODE_META_KEY
 
 __all__ = ["MESSENGERS", "MessengerManager"]
 
@@ -111,13 +116,10 @@ class MessengerManager:
 
     def clear_local_connection(self, name: str) -> None:
         """Forget in-memory credentials and paired senders on disconnect."""
-        from nanobot.pairing import get_approved, revoke
-
         self._secrets.pop(name, None)
         self._errors.pop(name, None)
         self.db.set_setting(f"messengers.{name}.last_chat_id", None)
-        for sender_id in get_approved(name):
-            revoke(name, sender_id)
+        forget_senders(name)
 
     def set_deliver_automations(self, name: str, deliver: bool) -> None:
         self.db.set_setting(f"messengers.{name}.deliver_automations", "1" if deliver else "0")
@@ -157,8 +159,6 @@ class MessengerManager:
             await self._start_one(name, bus)
 
     async def _start_one(self, name: str, bus: MessageBus) -> None:
-        from nanobot.channels.registry import load_channel_class
-
         try:
             cls = load_channel_class(name)
             channel = cls(self._config_for(name), bus)
@@ -524,10 +524,8 @@ class MessengerManager:
     # -- status ----------------------------------------------------------------
 
     def status(self) -> list[dict[str, Any]]:
-        from nanobot.pairing import get_approved, list_pending
-
         out: list[dict[str, Any]] = []
-        pending_all = list_pending()
+        pending_all = pending_pairings()
         for name, meta in MESSENGERS.items():
             connected = self.is_running(name)
             if name == "whatsapp" and connected:
@@ -547,7 +545,7 @@ class MessengerManager:
                     "connected": connected,
                     "deliver_automations": self._flag(f"messengers.{name}.deliver_automations"),
                     "error": self._errors.get(name) or fatal,
-                    "approved": get_approved(name),
+                    "approved": paired_senders(name),
                     "pending": [
                         {"code": p["code"], "sender_id": p["sender_id"]}
                         for p in pending_all

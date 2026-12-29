@@ -9,17 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from collie_core.db_primitives import utc_now
-from nanobot.agent.tools.registry import ToolRegistry
-
-
-def handoff_tools(source):
-    """Use a per-turn registry so sibling chats retain their launch capability."""
-    tools = ToolRegistry()
-    for name in source.tool_names:
-        tool = source.get(name)
-        if tool is not None and name != "start_new_chat":
-            tools.register(tool)
-    return tools
+from collie_core.engine.children import handoff_tools as handoff_tools
 
 
 def chat_link(conversation_id: str, message_id: str = "") -> str:

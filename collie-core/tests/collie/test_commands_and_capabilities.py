@@ -9,9 +9,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.config.schema import Config
 
 from collie_core.commands import CommandController, parse_command
 from collie_core.db import CollieDB
+from collie_core.engine.guidance import DesktopContextBuilder
+from collie_core.engine.tool_loader import load_collie_tools
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.permissions.broker import ApprovalBroker, PermissionDeniedError
 from collie_core.permissions.evaluator import PermissionEvaluator
@@ -30,8 +33,6 @@ from collie_core.tools.model_switch import (
     bind_model_switcher,
     model_switcher,
 )
-from nanobot.agent.context import ContextBuilder
-from nanobot.agent.tools.loader import ToolLoader
 
 
 def _controller(tmp_path: Path):
@@ -347,11 +348,23 @@ def test_capability_tools_require_fresh_review_even_in_plan_mode() -> None:
     assert skill_request.hard_approval is True
 
 
-def test_capability_tools_are_discoverable() -> None:
-    import collie_core.tools as collie_tools
+@pytest.fixture
+def desktop_tools(tmp_path):
+    return load_collie_tools(
+        SimpleNamespace(
+            workspace=tmp_path,
+            tools_config=Config().tools,
+            context=SimpleNamespace(timezone="UTC"),
+            bus=None,
+            sessions=None,
+        )
+    )
 
-    names = {tool.__name__ for tool in ToolLoader(collie_tools).discover()}
-    assert {"CreateSubagentTool", "CreateSkillTool", "LoadSkillTool"} <= names
+
+def test_capability_tools_are_discoverable(desktop_tools) -> None:
+    assert isinstance(desktop_tools.get("create_subagent"), CreateSubagentTool)
+    assert isinstance(desktop_tools.get("create_skill"), CreateSkillTool)
+    assert isinstance(desktop_tools.get("load_skill"), LoadSkillTool)
 
 
 @pytest.mark.asyncio
@@ -914,11 +927,8 @@ def test_set_model_tool_permission_is_reversible_local_write() -> None:
     assert request.approve_for_me is False
 
 
-def test_set_model_tool_is_discoverable() -> None:
-    import collie_core.tools as collie_tools
-
-    names = {tool.__name__ for tool in ToolLoader(collie_tools).discover()}
-    assert "SetModelTool" in names
+def test_set_model_tool_is_discoverable(desktop_tools) -> None:
+    assert isinstance(desktop_tools.get("set_model"), SetModelTool)
 
 
 # ---------------------------------------------------------------------------
@@ -1030,9 +1040,21 @@ def test_command_guidance_tells_the_agent_about_model_switching(
 ) -> None:
     (tmp_path / "memory").mkdir(exist_ok=True)
     (tmp_path / "skills").mkdir(exist_ok=True)
-    builder = ContextBuilder(workspace=tmp_path)
-    builder.command_guidance = True
+    builder = DesktopContextBuilder(workspace=tmp_path)
     prompt = builder.build_system_prompt()
     assert "/model" in prompt
     assert "set_model" in prompt
     assert "do not invent other model commands" in prompt
+
+
+def test_desktop_prompt_separates_personal_bootstrap_from_temporary_chat(tmp_path):
+    for filename in ("VISION.md", "AGENTS.md", "MEMORY.md"):
+        (tmp_path / filename).write_text(f"private-{filename}", encoding="utf-8")
+    builder = DesktopContextBuilder(workspace=tmp_path)
+    prompt = builder.build_system_prompt()
+    temporary = builder.build_system_prompt(channel="ghost")
+    assert "You are Collie" in prompt
+    assert "set_model" not in temporary
+    for filename in ("VISION.md", "AGENTS.md", "MEMORY.md"):
+        assert prompt.count(f"private-{filename}") == 1
+        assert f"private-{filename}" not in temporary

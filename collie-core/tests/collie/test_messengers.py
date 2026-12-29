@@ -6,9 +6,6 @@ import asyncio
 from pathlib import Path
 
 import pytest
-
-from collie_core.db import CollieDB
-from collie_core.messengers import MESSENGERS, CollieBus, MessengerManager
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.outbound_events import (
     ProgressEvent,
@@ -17,6 +14,9 @@ from nanobot.bus.outbound_events import (
     StreamEndEvent,
 )
 from nanobot.pairing import PAIRING_CODE_META_KEY
+
+from collie_core.db import CollieDB
+from collie_core.messengers import MESSENGERS, CollieBus, MessengerManager
 
 
 @pytest.fixture(autouse=True)

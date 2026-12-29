@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from collie_core.engine.tool_api import (
+    Tool,
+    ToolResult,
+    current_request_context,
+    current_workspace_scope,
+    tool_parameters,
+)
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.subagents.loader import get_subagent_loader
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
-from nanobot.agent.tools.context import current_request_context
-from nanobot.security.workspace_access import current_workspace_scope
 
 __all__ = ["CallSubagentTool"]
 

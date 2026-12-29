@@ -21,35 +21,13 @@ from aiohttp import web
 from collie_core.db import CollieDB
 from collie_core.runtime import CollieRuntime
 
+from .test_e2e_phase1 import _fake_openai_app
+
 
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-async def _fake_openai_app() -> web.Application:
-    async def chat_completions(request: web.Request) -> web.Response:
-        body = await request.json()
-        return web.json_response(
-            {
-                "id": "chatcmpl-fake",
-                "object": "chat.completion",
-                "model": body["model"],
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "Hi! All set."},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
-            }
-        )
-
-    app = web.Application()
-    app.router.add_post("/v1/chat/completions", chat_completions)
-    return app
 
 
 async def _roundtrip(ws, timeout: float = 30.0, **frame):

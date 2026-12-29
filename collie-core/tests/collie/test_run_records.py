@@ -14,17 +14,22 @@ import socket
 import sqlite3
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import websockets
+from nanobot.agent.loop import AgentLoop
+from nanobot.agent.tools.base import Tool
+from nanobot.bus.queue import MessageBus
+from nanobot.config.schema import Config
+from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 
 import collie_core.db as db_mod
 from collie_core.db import CollieDB
+from collie_core.engine.metadata import upstream_active
+from collie_core.engine.turns import process_direct
 from collie_core.ipc.server import CollieIPCServer
-from nanobot.agent.loop import AgentLoop
-from nanobot.bus.queue import MessageBus
-from nanobot.providers.base import LLMResponse, ToolCallRequest
+from collie_core.permissions import ApprovalBroker, PermissionDeniedError
 
 
 def _free_port() -> int:
@@ -525,65 +530,114 @@ def test_error_messages_are_sanitized(db: CollieDB) -> None:
         rec.shutdown()
 
 
-def _make_loop(tmp_path: Path, *, hook_factories: list[Any] | None = None) -> AgentLoop:
-    from nanobot.providers.base import GenerationSettings
+class _SyntheticProvider(LLMProvider):
+    def get_default_model(self):
+        return "test-model"
 
-    bus = MessageBus()
-    provider = MagicMock()
-    provider.get_default_model.return_value = "test-model"
-    provider.generation = GenerationSettings(temperature=0.1, max_tokens=4096)
-    return AgentLoop(
-        bus=bus,
-        provider=provider,
-        workspace=tmp_path,
-        model="test-model",
-        context_window_tokens=8192,
-        hook_factories=list(hook_factories or []),
-    )
-
-
-def _fake_tool_turn(loop: AgentLoop, *, tool_error: bool = False) -> None:
-    calls = iter(
-        [
-            LLMResponse(
-                content="Visible",
-                tool_calls=[
-                    ToolCallRequest(id="call1", name="web_search", arguments={"query": "hello"}),
-                ],
-            ),
-            LLMResponse(content="Done", tool_calls=[]),
-        ]
-    )
-
-    async def chat_with_retry(*_args: Any, **_kwargs: Any) -> LLMResponse:
-        return next(calls)
-
-    loop.provider.chat_with_retry = AsyncMock(side_effect=chat_with_retry)
-    loop.tools.get_definitions = MagicMock(return_value=[])
-    loop.tools.prepare_call = MagicMock(
-        return_value=(
-            None,
-            {"query": "hello", "api_key": "sk-top-secret"},
-            None,
+    async def chat(self, messages, tools=None, **kwargs):
+        if any(message.get("role") == "tool" for message in messages) or not tools:
+            return LLMResponse(content="Done")
+        return LLMResponse(
+            content="Visible",
+            finish_reason="tool_calls",
+            tool_calls=[
+                ToolCallRequest(
+                    id="call1",
+                    name="web_search",
+                    arguments={"query": "hello", "api_key": "sk-top-secret"},
+                ),
+            ],
         )
-    )
-    if tool_error:
-        loop.tools.execute = AsyncMock(side_effect=RuntimeError("tool boom"))
-    else:
-        loop.tools.execute = AsyncMock(return_value="found 3 results")
+
+
+class _Search(Tool):
+    name = "web_search"
+    description = "Return a synthetic response without network access."
+    read_only = True
+    fail = False
+
+    @property
+    def parameters(self):
+        return {
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "api_key": {"type": "string"}},
+        }
+
+    async def execute(self, **kwargs):
+        if self.fail:
+            raise RuntimeError("tool boom")
+        return "found 3 results"
+
+
+@pytest.fixture()
+async def make_loop(tmp_path, monkeypatch):
+    """Use real dispatch on both engines, with a single synthetic tool."""
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path))
+    loops = []
+
+    def build(*, hook_factories, tool_error=False, deny=False):
+        config = Config()
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(exist_ok=True)
+        config.agents.defaults.model = "test-model"
+        config.agents.defaults.workspace = str(workspace)
+        tool = _Search()
+        tool.fail = tool_error
+        broker = Mock(spec=ApprovalBroker)
+        broker.authorize = AsyncMock()
+        if deny:
+            broker.authorize.side_effect = PermissionDeniedError("nope")
+        if upstream_active():
+            from collie_core.engine.governance import GovernedRegistry, governance_hook
+            from collie_core.engine.turns import CollieContextBuilder
+
+            config.bind_source_path(tmp_path / "config.json")
+            loop = AgentLoop.from_config(
+                config,
+                context_builder=CollieContextBuilder(workspace),
+                tool_registry=GovernedRegistry((tool,), broker),
+                provider=_SyntheticProvider(provider_name="offline"),
+                hook_factories=[*hook_factories, governance_hook],
+            )
+        else:
+            loop = AgentLoop.from_config(
+                config, provider=_SyntheticProvider(), hook_factories=hook_factories
+            )
+            for name in list(loop.tools.tool_names):
+                loop.tools.unregister(name)
+            loop.tools.register(tool)
+            if deny:
+                loop.authorizer = _DenyAll()
+        loops.append(loop)
+        return loop
+
+    yield build
+    for loop in loops:
+        if upstream_active():
+            await loop.aclose()
+        else:
+            await loop.close_mcp()
+
+
+async def _direct(loop, content, **kwargs):
+    kwargs["permission_context"] = {
+        "origin": "chat",
+        "execution_mode": "execute",
+        **kwargs.get("permission_context", {}),
+    }
+    return await process_direct(loop, content, **kwargs)
 
 
 async def test_process_direct_records_turn_and_tools_with_redaction(
-    tmp_path: Path, db: CollieDB, monkeypatch: pytest.MonkeyPatch
+    make_loop, db: CollieDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
     monkeypatch.setattr(db, "_product_metrics_enabled", True)
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
-    result = await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
+    result = await _direct(
+        loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
     )
 
     assert result is not None
@@ -618,14 +672,13 @@ async def test_process_direct_records_turn_and_tools_with_redaction(
     assert "web_search" not in str(metrics) and "conv1" not in str(metrics)
 
 
-async def test_process_direct_records_tool_error(tmp_path: Path, db: CollieDB) -> None:
+async def test_process_direct_records_tool_error(make_loop, db: CollieDB) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop, tool_error=True)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)], tool_error=True)
 
-    result = await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
+    result = await _direct(
+        loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
     )
 
     assert result is not None
@@ -638,20 +691,21 @@ async def test_process_direct_records_tool_error(tmp_path: Path, db: CollieDB) -
     assert "tool boom" in (tool["error_message"] or "")
 
 
-async def test_process_direct_records_error_turn(tmp_path: Path, db: CollieDB) -> None:
+async def test_process_direct_records_error_turn(make_loop, db: CollieDB) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
     async def explode(*_args: Any, **_kwargs: Any) -> LLMResponse:
         raise RuntimeError("model exploded")
 
-    loop.provider.chat_with_retry = AsyncMock(side_effect=explode)
+    if upstream_active():
+        loop.provider.chat_stream_with_retry = AsyncMock(side_effect=explode)
+    else:
+        loop.provider.chat_with_retry = AsyncMock(side_effect=explode)
 
     with pytest.raises(RuntimeError, match="model exploded"):
-        await loop.process_direct(
-            "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
-        )
+        await _direct(loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1")
 
     await _wait_for_turn(db)
     turns = db.list_turn_events()
@@ -660,7 +714,7 @@ async def test_process_direct_records_error_turn(tmp_path: Path, db: CollieDB) -
     assert "model exploded" in (turns[0]["error_message"] or "")
 
 
-async def test_telemetry_failure_never_breaks_turn(tmp_path: Path, db: CollieDB) -> None:
+async def test_telemetry_failure_never_breaks_turn(make_loop, db: CollieDB) -> None:
     from nanobot.agent.hook import AgentHook, AgentRunHookContext
 
     class ExplodingHook(AgentHook):
@@ -670,11 +724,10 @@ async def test_telemetry_failure_never_breaks_turn(tmp_path: Path, db: CollieDB)
     def factory(_context: Any) -> AgentHook:
         return ExplodingHook()
 
-    loop = _make_loop(tmp_path, hook_factories=[factory])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[factory])
 
-    result = await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
+    result = await _direct(
+        loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
     )
 
     assert result is not None
@@ -687,16 +740,14 @@ class _DenyAll:
 
 
 async def test_process_direct_records_denied_tool_with_action_and_resource(
-    tmp_path: Path, db: CollieDB
+    make_loop, db: CollieDB
 ) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
-    loop.authorizer = _DenyAll()
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)], deny=True)
 
-    result = await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
+    result = await _direct(
+        loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
     )
 
     assert result is not None
@@ -716,14 +767,14 @@ async def test_process_direct_records_denied_tool_with_action_and_resource(
 
 
 async def test_process_direct_marks_routine_turn_kind_from_metadata(
-    tmp_path: Path, db: CollieDB
+    make_loop, db: CollieDB
 ) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
-    result = await loop.process_direct(
+    result = await _direct(
+        loop,
         "hello",
         session_key="collie:conv1",
         channel="collie",
@@ -738,14 +789,14 @@ async def test_process_direct_marks_routine_turn_kind_from_metadata(
 
 
 async def test_process_direct_marks_plan_turn_kind_from_execution_mode(
-    tmp_path: Path, db: CollieDB
+    make_loop, db: CollieDB
 ) -> None:
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
-    result = await loop.process_direct(
+    result = await _direct(
+        loop,
         "hello",
         session_key="collie:conv1",
         channel="collie",
@@ -760,9 +811,10 @@ async def test_process_direct_marks_plan_turn_kind_from_execution_mode(
 
 
 async def test_max_iterations_turn_marked_stopped(tmp_path: Path, db: CollieDB) -> None:
+    from nanobot.agent.hook import AgentRunHookContext
+
     from collie_core.telemetry.hook import TelemetryHook
     from collie_core.telemetry.recorder import RunRecorder
-    from nanobot.agent.hook import AgentRunHookContext
 
     rec = RunRecorder(db)
     hook = TelemetryHook(rec, session_key="collie:conv1")
@@ -776,77 +828,65 @@ async def test_max_iterations_turn_marked_stopped(tmp_path: Path, db: CollieDB) 
         rec.shutdown()
 
 
-async def test_subagent_run_composes_telemetry_hook(tmp_path: Path, db: CollieDB) -> None:
-    from unittest.mock import AsyncMock, MagicMock
-
-    from collie_core.telemetry.hook import TelemetryHook, create_telemetry_hook_factory
-    from nanobot.agent.hook import CompositeHook
-    from nanobot.agent.runner import AgentRunResult
-    from nanobot.agent.subagent import SubagentManager, SubagentStatus
-    from nanobot.bus.queue import MessageBus
+@pytest.mark.parametrize("with_factory", [True, False], ids=["with-telemetry", "plain"])
+async def test_subagent_hook_composition(tmp_path: Path, db: CollieDB, with_factory: bool) -> None:
+    from nanobot.agent.tools.context import RequestContext, request_context
     from nanobot.utils.llm_runtime import LLMRuntime
 
-    mgr = SubagentManager(workspace=tmp_path, bus=MessageBus(), max_tool_result_chars=16_000)
-    mgr.hook_factories = [create_telemetry_hook_factory(db)]
-    mgr.runner.run = AsyncMock(
-        return_value=AgentRunResult(final_content="ok", messages=[], stop_reason="completed")
+    from collie_core.engine.children import CollieChildren
+    from collie_core.telemetry.hook import create_telemetry_hook_factory
+    from collie_core.telemetry.recorder import RunRecorder
+
+    # Exercise the host manager and the real child runner, not private hook lists.
+    mgr = CollieChildren(
+        bus=MessageBus(),
+        workspace=tmp_path,
+        settings=Config().agents.defaults,
+        consolidator=Mock(),
+        hook_factories=[create_telemetry_hook_factory(db)] if with_factory else [],
     )
-    mgr._announce_result = AsyncMock()
-
-    provider = MagicMock()
-    provider.get_default_model.return_value = "m"
-    status = SubagentStatus(task_id="t1", label="lbl", task_description="task", started_at=0.0)
-    await mgr._run_subagent(
-        "t1",
-        "task",
-        "lbl",
-        {"channel": "cli", "chat_id": "direct", "session_key": "cli:direct"},
-        status,
-        LLMRuntime.capture(provider, "m", context_window_tokens=128_000),
+    provider = _SyntheticProvider(**({"provider_name": "offline"} if upstream_active() else {}))
+    runtime = LLMRuntime.capture(provider, "test-model", context_window_tokens=128000)
+    metadata = {"permission_context": {"origin": "chat", "execution_mode": "execute"}}
+    request = RequestContext(
+        channel="collie",
+        chat_id="conv1",
+        session_key="collie:conv1",
+        runtime=runtime,
+        metadata=metadata,
+        **({"attributes": metadata} if upstream_active() else {}),
     )
+    try:
+        with request_context(request):
+            status = await mgr.spawn(
+                session_key="collie:conv1",
+                label="test",
+                task="synthetic",
+                origin_channel="collie",
+                origin_chat_id="conv1",
+                runtime=runtime,
+            )
+        assert "started" in status
+        result = await asyncio.wait_for(mgr.bus.consume_outbound(), 5)
+        assert "Done" in result.content
+    finally:
+        await mgr.cancel_all()
 
-    spec = mgr.runner.run.call_args[0][0]
-    assert isinstance(spec.hook, CompositeHook)
-    telemetry = [h for h in spec.hook._hooks if isinstance(h, TelemetryHook)]
-    assert len(telemetry) == 1
-    assert telemetry[0]._session_key == "cli:direct"
-    assert telemetry[0]._metadata.get("turn_kind") == "subagent"
-
-
-async def test_subagent_without_factories_keeps_plain_hook(tmp_path: Path) -> None:
-    from unittest.mock import AsyncMock, MagicMock
-
-    from nanobot.agent.hook import CompositeHook
-    from nanobot.agent.runner import AgentRunResult
-    from nanobot.agent.subagent import SubagentManager, SubagentStatus, _SubagentHook
-    from nanobot.bus.queue import MessageBus
-    from nanobot.utils.llm_runtime import LLMRuntime
-
-    mgr = SubagentManager(workspace=tmp_path, bus=MessageBus(), max_tool_result_chars=16_000)
-    mgr.runner.run = AsyncMock(
-        return_value=AgentRunResult(final_content="ok", messages=[], stop_reason="completed")
-    )
-    mgr._announce_result = AsyncMock()
-
-    provider = MagicMock()
-    provider.get_default_model.return_value = "m"
-    status = SubagentStatus(task_id="t1", label="lbl", task_description="task", started_at=0.0)
-    await mgr._run_subagent(
-        "t1",
-        "task",
-        "lbl",
-        {"channel": "cli", "chat_id": "direct", "session_key": "cli:direct"},
-        status,
-        LLMRuntime.capture(provider, "m", context_window_tokens=128_000),
-    )
-
-    spec = mgr.runner.run.call_args[0][0]
-    assert isinstance(spec.hook, _SubagentHook)
-    assert not isinstance(spec.hook, CompositeHook)
+    recorder = RunRecorder.active_for(db)
+    if not with_factory:
+        assert recorder is None
+        assert db.list_turn_events() == []
+        return
+    assert recorder is not None
+    recorder.flush()
+    (turn,) = db.list_turn_events()
+    assert turn["session_key"] == "collie:conv1"
+    assert turn["turn_kind"] == "subagent"
+    assert turn["status"] == "ok"
 
 
 async def test_telemetry_writes_off_event_loop(
-    tmp_path: Path, db: CollieDB, monkeypatch: pytest.MonkeyPatch
+    make_loop, db: CollieDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import threading
 
@@ -861,12 +901,9 @@ async def test_telemetry_writes_off_event_loop(
 
     monkeypatch.setattr(CollieDB, "record_turn_event", spy)
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
-    await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
-    )
+    await _direct(loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1")
     await _wait_for(lambda: bool(write_idents))
 
     loop_thread = threading.get_ident()
@@ -874,32 +911,38 @@ async def test_telemetry_writes_off_event_loop(
 
 
 async def test_telemetry_write_stall_does_not_delay_turn(
-    tmp_path: Path, db: CollieDB, monkeypatch: pytest.MonkeyPatch
+    make_loop, db: CollieDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slow/locked database must never delay a turn (fire-and-forget)."""
-    import time as _time
+    import threading
 
     from collie_core.telemetry.hook import create_telemetry_hook_factory
 
     original = CollieDB.record_turn_event
+    entered = threading.Event()
+    release = threading.Event()
+    timed_out = threading.Event()
 
     def slow(self, **kwargs: Any) -> None:
-        _time.sleep(0.5)  # simulate a database under lock contention
+        entered.set()
+        if not release.wait(5):
+            timed_out.set()
         original(self, **kwargs)
 
     monkeypatch.setattr(CollieDB, "record_turn_event", slow)
 
-    loop = _make_loop(tmp_path, hook_factories=[create_telemetry_hook_factory(db)])
-    _fake_tool_turn(loop)
+    loop = make_loop(hook_factories=[create_telemetry_hook_factory(db)])
 
-    started = _time.monotonic()
-    result = await loop.process_direct(
-        "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
-    )
-    elapsed = _time.monotonic() - started
-
-    assert result is not None
-    assert elapsed < 0.4, f"turn waited {elapsed:.2f}s on a telemetry write"
+    try:
+        result = await _direct(
+            loop, "hello", session_key="collie:conv1", channel="collie", chat_id="conv1"
+        )
+        assert result is not None
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not timed_out.is_set(), "turn waited for a blocked telemetry write"
+    finally:
+        release.set()
+    assert (await _wait_for_turn(db))["status"] == "ok"
 
 
 async def test_runtime_records_chat_turn_via_build_loop(

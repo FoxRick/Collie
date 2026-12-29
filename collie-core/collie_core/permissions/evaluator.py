@@ -291,6 +291,14 @@ class PermissionEvaluator:
         if kind == "global":
             return resource_matches
         if kind == "run":
+            # Shared children retain a lease-bound parent run ID for validation,
+            # but cannot spend the parent's run-scoped grants.
+            if (
+                context.origin == "subagent"
+                and context.shared_session_id
+                and rule.get("effect") == Effect.ALLOW
+            ):
+                return False
             return bool(value and context.run_id and value == context.run_id and resource_matches)
         if kind == "routine":
             return bool(

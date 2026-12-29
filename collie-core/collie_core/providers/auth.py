@@ -136,13 +136,13 @@ class OAuthLoginAttempt:
     async def validate(self, model: str) -> None:
         import asyncio
 
-        from nanobot.providers.openai_codex_provider import OpenAICodexProvider
+        from collie_core.engine.providers import codex_provider
 
-        provider = OpenAICodexProvider(default_model=model, token_loader=lambda: self._token)
+        provider = codex_provider(model, lambda: self._token)
         try:
             async with asyncio.timeout(20):
                 response = await provider.chat(
-                    [{"role": "user", "content": "Reply with OK."}],
+                    messages=[{"role": "user", "content": "Reply with OK."}],
                     reasoning_effort="low",
                 )
         except TimeoutError:

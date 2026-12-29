@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nanobot.agent.tools.base import Tool, tool_parameters
+from collie_core.engine.tool_api import Tool, tool_parameters
 
 _workspace: Path | None = None
 

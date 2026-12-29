@@ -1,40 +1,17 @@
-from __future__ import annotations
+"""Guard against shadowing or drift between candidate and desktop installs."""
 
-import subprocess
-import sys
-import textwrap
 import tomllib
 from pathlib import Path
 
+from collie_core.engine.metadata import engine_info
 
-def test_source_checkout_import_uses_pyproject_version_without_metadata() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    expected = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))["project"][
-        "version"
-    ]
-    script = textwrap.dedent(
-        f"""
-        import sys
-        import types
 
-        sys.path.insert(0, {str(repo_root)!r})
-        fake = types.ModuleType("nanobot.nanobot")
-        fake.Nanobot = object
-        fake.RunResult = object
-        sys.modules["nanobot.nanobot"] = fake
-
-        import nanobot
-
-        print(nanobot.__version__)
-        """
-    )
-
-    proc = subprocess.run(
-        [sys.executable, "-S", "-c", script],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == expected
+def test_installed_engine_matches_reviewed_pin():
+    core = Path(__file__).resolve().parents[1]
+    assert not (core / "nanobot").exists()
+    project = tomllib.loads((core / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    info = engine_info()
+    assert info["source"] == "upstream"
+    pin = f"nanobot-ai=={info['version']}"
+    assert pin in project["dependencies"]
+    assert pin in (core.parent / "tools/nanobot-candidate.txt").read_text().split()

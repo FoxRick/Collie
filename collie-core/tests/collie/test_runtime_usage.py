@@ -5,8 +5,9 @@ import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
-from collie_core.runtime import CollieRuntime
 from nanobot.agent.hook import AgentRunHookContext
+
+from collie_core.runtime import CollieRuntime
 
 
 async def test_chat_usage_isolated_across_overlapping_turns_and_continuations():
