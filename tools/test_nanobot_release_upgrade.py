@@ -379,7 +379,9 @@ def main():
                     "TEMP",
                     "TMPDIR",
                 ),
-                temp,
+                # Windows runners can expose a short (8.3) temp alias. Use
+                # the same canonical directory as the synthetic profile.
+                str(root),
             )
         )
         env.update(COLLIE_ACCOUNT_ID="synthetic-owner")
