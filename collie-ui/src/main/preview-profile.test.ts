@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, parse } from 'path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { configurePreview, preparePreview, previewChannelAllowed, previewRequestAllowed } from './preview-profile'
+import { configurePreview, isPreviewEnvironment, preparePreview, previewChannelAllowed, previewRequestAllowed } from './preview-profile'
 
 let root: string
 let defaults: { userData: string; home: string }
@@ -70,12 +70,51 @@ function fakeApp(isPackaged: boolean) {
   }
 }
 
-it('separates development, packaged and installed profiles before the instance lock', () => {
+it.each(['fresh', 'upgrade'])('keeps installed profile paths on a packaged %s launch', (mode) => {
+  const app = fakeApp(true)
+  const userData = app.getPath('userData')
+  const sessionData = app.getPath('sessionData')
+  const env: NodeJS.ProcessEnv = {}
+  const fixtures = [join(userData, 'auth.json'), join(userData, 'update-boot-record.json'),
+    join(defaults.home, 'collie.db')]
+  if (mode === 'upgrade') {
+    mkdirSync(userData)
+    mkdirSync(defaults.home)
+    for (const file of fixtures) writeFileSync(file, 'synthetic')
+  }
+  expect(configurePreview(app, env, defaults.home)).toBeNull()
+  expect(app.getPath('userData')).toBe(userData)
+  expect(app.getPath('sessionData')).toBe(sessionData)
+  expect(env).toEqual({})
+  expect(isPreviewEnvironment(env, null)).toBe(false)
+  expect(existsSync(join(root, 'Collie Next Preview'))).toBe(false)
+  for (const file of fixtures) {
+    if (mode === 'upgrade') expect(readFileSync(file, 'utf8')).toBe('synthetic')
+    else expect(existsSync(file)).toBe(false)
+  }
+})
+
+it('retains an existing standalone production COLLIE_HOME override', () => {
+  const env = { COLLIE_HOME: join(root, 'custom-home') }
+  expect(configurePreview(fakeApp(true), env, defaults.home)).toBeNull()
+  expect(isPreviewEnvironment(env, null)).toBe(false)
+  expect(env.COLLIE_HOME).toBe(join(root, 'custom-home'))
+})
+
+it('does not switch between isolated and production profiles on core restart', () => {
+  const env = { COLLIE_PREVIEW_ROOT: join(root, 'explicit') }
+  const preview = configurePreview(fakeApp(true), env, defaults.home)!
+  expect(() => isPreviewEnvironment({}, preview.root)).toThrow()
+  expect(() => isPreviewEnvironment(env, null)).toThrow()
+  expect(() => isPreviewEnvironment(env, join(root, 'different'))).toThrow()
+})
+
+it('keeps development and explicit packaged previews separate from production before the instance lock', () => {
   const stores = new Set<string>()
   for (const packaged of [false, true]) {
     const app = fakeApp(packaged)
     const original = app.getPath('userData')
-    const env: NodeJS.ProcessEnv = {}
+    const env: NodeJS.ProcessEnv = packaged ? { COLLIE_PREVIEW_ROOT: join(root, 'packaged-preview') } : {}
     const preview = configurePreview(app, env, defaults.home)!
     expect(preview.authenticatedPilot).toBe(false)
     expect(app.getPath('userData')).toBe(preview.userData)
@@ -88,7 +127,8 @@ it('separates development, packaged and installed profiles before the instance l
     stores.add(preview.home)
     stores.add(preview.userData)
     writeFileSync(join(preview.userData, 'fixture'), 'synthetic')
-    const restarted = configurePreview(fakeApp(packaged), {}, defaults.home)!
+    expect(isPreviewEnvironment(env, preview.root)).toBe(true)
+    const restarted = configurePreview(fakeApp(packaged), packaged ? env : {}, defaults.home)!
     expect(restarted).toEqual(preview)
     expect(readFileSync(join(restarted.userData, 'fixture'), 'utf8')).toBe('synthetic')
   }
@@ -98,8 +138,8 @@ it('separates development, packaged and installed profiles before the instance l
 
 it('rejects partial, arbitrary or conflicting overrides before creating preview paths', () => {
   const dir = join(root, 'override')
+  expect(() => configurePreview(fakeApp(false), { COLLIE_HOME: defaults.home }, defaults.home)).toThrow()
   for (const env of [
-    { COLLIE_HOME: defaults.home },
     { COLLIE_ELECTRON_USER_DATA: join(dir, 'electron') },
     { COLLIE_HOME: join(dir, 'other'), COLLIE_ELECTRON_USER_DATA: join(dir, 'electron') },
     { COLLIE_HOME: join(dir, 'core'), COLLIE_ELECTRON_USER_DATA: join(dir, 'other') },

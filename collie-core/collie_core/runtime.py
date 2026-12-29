@@ -1227,6 +1227,22 @@ class CollieRuntime:
         if not isinstance(raw, dict):
             return
         routine_id = str(auto.get("id") or "")
+        # The model may have been running when sharing changed. Serialize
+        # this final check and the outbox write with routine edits so an old
+        # result cannot be sent to a revoked or newly selected audience.
+        with self.db._lock:
+            current = self.db.get_automation(routine_id)
+            if (
+                not current
+                or not current["enabled"]
+                or current.get("shared_delivery") != auto.get("shared_delivery")
+            ):
+                return
+            self._enqueue_shared_result(routine_id, raw, assistant, content)
+
+    def _enqueue_shared_result(
+        self, routine_id: str, raw: dict[str, Any], assistant: dict[str, Any], content: str
+    ) -> None:
         creator = str(raw.get("creator_account_id") or "")
         session_id = str(raw.get("session_id") or "")
         event_id = str(
@@ -2078,7 +2094,15 @@ def main(argv: list[str] | None = None) -> int:
 
     arm_parent_watchdog()
 
-    runtime = CollieRuntime(port=port, ipc_token=ipc_token)
+    from collie_core.engine.profile import ProfileRecoveryError
+
+    try:
+        runtime = CollieRuntime(port=port, ipc_token=ipc_token)
+    except ProfileRecoveryError as error:
+        # ProfileRecoveryError carries a host-authored user message. Never
+        # serialize the underlying database exception, paths or traceback.
+        print(f"COLLIE_FATAL {error}", flush=True)
+        return 1
     with suppress(KeyboardInterrupt):
         asyncio.run(runtime.run())
     return 0

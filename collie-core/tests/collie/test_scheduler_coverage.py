@@ -228,3 +228,53 @@ async def test_stop_before_dispatch_releases_claim(db: CollieDB) -> None:
     await scheduler._tick()
     await scheduler.stop()
     assert db.list_runs()[0]["status"] == "interrupted"
+
+
+async def test_revoking_shared_delivery_while_claimed_prevents_stale_dispatch(db: CollieDB) -> None:
+    auto = db.add_automation(
+        "Shared reminder",
+        schedule="00:00",
+        next_run_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+    )
+    db.set_routine_shared_delivery(auto["id"], {"session_id": "synthetic"})
+    fired = []
+
+    async def runner(row):
+        fired.append(row["id"])
+
+    scheduler = AutomationScheduler(db, runner=runner)
+    await scheduler._tick()
+    db.set_routine_shared_delivery(auto["id"], None)
+    await asyncio.gather(*scheduler._run_tasks)
+    assert not fired
+    assert db.list_runs()[0]["status"] == "skipped"
+
+
+async def test_fast_restart_releases_running_schedule_only(db: CollieDB) -> None:
+    now = datetime.now(timezone.utc)
+    auto = db.add_automation("Restart", schedule="00:00")
+    old = db.claim_scheduled_run(
+        auto["id"],
+        scheduled_for=(now - timedelta(days=1)).isoformat(),
+        next_run_at=(now - timedelta(minutes=1)).isoformat(),
+        plan_id=None,
+        plan_version=None,
+    )
+    db.transition_run(old["id"], "running")
+    manual = db.create_run(trigger_type="manual", idempotency_key="manual-test")
+    fired = []
+
+    async def runner(row):
+        fired.append(row["id"])
+
+    scheduler = AutomationScheduler(db, runner=runner)
+    await scheduler.start()
+    try:
+        assert db.get_run(old["id"])["status"] == "interrupted"
+        assert db.get_run(manual["id"])["status"] == "queued"
+        await scheduler._tick()
+        await asyncio.gather(*scheduler._run_tasks)
+        assert fired == [auto["id"]]
+        assert len(db.list_runs(routine_id=auto["id"])) == 2
+    finally:
+        await scheduler.stop()

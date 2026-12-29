@@ -114,7 +114,7 @@ def _child_pid(parent: int) -> int | None:
     return None
 
 
-def test_reclaim_kills_stale_core_holding_the_port(tmp_path: Path) -> None:
+def test_reclaim_kills_stale_core_holding_the_port(tmp_path: Path, monkeypatch) -> None:
     """A leftover runtime on the IPC port is terminated so the next boot binds."""
     import socket
 
@@ -122,10 +122,13 @@ def test_reclaim_kills_stale_core_holding_the_port(tmp_path: Path) -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 
-    home = tmp_path / "home"
     log = tmp_path / "orphan.log"
-    env = os.environ.copy()
-    env["COLLIE_HOME"] = str(home)
+    # _run_until_marker copies the current environment into the child.
+    monkeypatch.setenv("COLLIE_PREVIEW_ROOT", str(tmp_path))
+    monkeypatch.setenv("COLLIE_ELECTRON_USER_DATA", str(tmp_path / "electron"))
+    monkeypatch.setenv("COLLIE_ACCOUNT_ID", "synthetic-lifecycle")
+    for name in ("HOME", "COLLIE_HOME", "COLLIE_OAUTH_ROOT"):
+        monkeypatch.setenv(name, str(tmp_path / "core"))
     orphan = _run_until_marker(
         [_python(), "-m", "collie_core.runtime", "--port", str(port)],
         "COLLIE_READY",

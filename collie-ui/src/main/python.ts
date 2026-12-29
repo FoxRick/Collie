@@ -1,3 +1,4 @@
+import { profileRecoveryMessage } from '../shared/recovery'
 import { ChildProcess, spawn } from 'child_process'
 import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
@@ -96,9 +97,10 @@ export function coreRoot(isDev: boolean): string {
     : join(process.resourcesPath, 'collie-core')
 }
 
-export async function spawnCore(isDev: boolean): Promise<void> {
+export async function spawnCore(isDev: boolean, previewRoot: string | null): Promise<void> {
   const accountId = runtimeAccountId()
   if (!accountId || child) return
+  lastError = ''
   const generation = ++spawnGeneration
   const python = findPython(isDev)
   if (!python) {
@@ -127,10 +129,11 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   }
   let preview: boolean
   try {
-    preview = isPreviewEnvironment(env)
+    preview = isPreviewEnvironment(env, previewRoot)
+    if (isDev && !preview) throw new Error('Development requires an isolated profile.')
   } catch {
     state = 'failed'
-    lastError = 'The isolated preview profile is unavailable. Restart Collie Next Preview.'
+    lastError = 'Collie could not verify the selected profile. Restart the app.'
     return
   }
   if (preview) {
@@ -208,19 +211,21 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   let finished = false
   let readySeen = false
   let processError = ''
+  let recovery: string | undefined
 
   const handleLine = (line: string, source: 'stdout' | 'stderr'): void => {
     if (generation !== spawnGeneration || runtimeAccountId() !== accountId) return
     const trimmed = line.trim()
-    if (!trimmed) return
-    console.log(`[core] ${trimmed}`)
+    if (!trimmed || recovery) return
     const message = parseCoreProtocolLine(trimmed)
     if (message.kind === 'fatal' && state !== 'stopped') {
-      processError = message.error
+      if (source === 'stdout' && !readySeen) recovery = profileRecoveryMessage(message.error)
+      processError = recovery ?? message.error
       state = 'failed'
-      lastError = message.error
+      lastError = processError
       return
     }
+    console.log(`[core] ${trimmed}`)
     if (source !== 'stdout' || state !== 'starting' || message.kind !== 'ready') return
     if (message.port !== null) readyPort = message.port
     state = 'running'
@@ -251,6 +256,8 @@ export async function spawnCore(isDev: boolean): Promise<void> {
     }
     const intentional = state === 'stopped'
     if (child === spawnedChild) child = null
+    // A profile lock or migration failure needs user action, not a restart loop.
+    if (recovery) return
     const shouldRespawn = restartBudget.recordExit(code, intentional, Date.now())
     if (intentional) return
     if (error) processError = error
@@ -259,7 +266,7 @@ export async function spawnCore(isDev: boolean): Promise<void> {
     if (shouldRespawn && !respawnTimer) {
       respawnTimer = setTimeout(() => {
         respawnTimer = null
-        if (state === 'failed' && runtimeAccountId() === accountId) void spawnCore(isDev)
+        if (state === 'failed' && runtimeAccountId() === accountId) void spawnCore(isDev, previewRoot)
       }, RESPAWN_DELAY_MS)
     }
   }

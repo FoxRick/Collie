@@ -19,6 +19,23 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_profile_failure_reaches_desktop_without_database_details(monkeypatch, capsys):
+    from collie_core import runtime
+    from collie_core.engine.profile import ProfileRecoveryError
+
+    def fail_open(**kwargs):
+        raise ProfileRecoveryError("Close the other Collie window and retry.") from OSError(
+            "sensitive-database-path"
+        )
+
+    monkeypatch.setattr("collie_core.lifecycle.arm_parent_watchdog", lambda: None)
+    monkeypatch.setattr(runtime, "CollieRuntime", fail_open)
+    assert runtime.main(["--port", "3818"]) == 1
+    output = capsys.readouterr()
+    assert output.out.strip() == "COLLIE_FATAL Close the other Collie window and retry."
+    assert output.err == ""
+
+
 class OfflineProvider(LLMProvider):
     def __init__(self):
         super().__init__(provider_name="offline")

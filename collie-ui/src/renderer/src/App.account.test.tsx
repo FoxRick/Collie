@@ -129,6 +129,22 @@ describe('desktop account onboarding', () => {
     expect(bridge.client.connect).not.toHaveBeenCalled()
   })
 
+  it('shows migration help immediately without exposing raw errors or offering setup', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
+    window.collie.coreState = vi.fn().mockResolvedValue({
+      state: 'failed', error: "I couldn't verify your chat history. private-detail"
+    })
+    await launch()
+    expect(bridge.client.getStatus).toHaveBeenCalledOnce()
+    expect(container.textContent).toContain('Do not downgrade')
+    expect(container.textContent).not.toContain('private-detail')
+    expect(container.textContent).not.toContain('Try again')
+    expect(container.textContent).not.toContain('Welcome to Collie')
+    await publishAccess(false)
+    expect(container.textContent).toContain('Sign in to Collie')
+  })
+
   it('opens model setup after sign-in and restores the root gate when access ends', async () => {
     await launch()
     await publishAccess(true)

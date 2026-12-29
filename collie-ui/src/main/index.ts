@@ -455,7 +455,7 @@ function lockDesktop(): void {
 
 async function startDesktopRuntime(generation: number): Promise<void> {
   if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
-  await spawnCore(isDev)
+  await spawnCore(isDev, preview?.root ?? null)
   if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
   if (petEnabled()) spawnPet(isDev)
   if (!preview && !bootEvaluated) {

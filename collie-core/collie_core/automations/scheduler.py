@@ -226,6 +226,17 @@ class AutomationScheduler:
         seed_gardener_automations(self.db)
         stale_before = (datetime.now(UTC) - timedelta(minutes=5)).isoformat(timespec="seconds")
         recovered = self.db.recover_stale_runs(stale_before)
+        # The desktop holds the exclusive profile lock before startup. A
+        # recent scheduler claim can only belong to the previous process.
+        # Preserve the advanced next_run_at and never replay its effects.
+        for routine in self.db.list_automations():
+            for run in self.db.list_runs(routine_id=routine["id"]):
+                if run["created_at"] < stale_before:
+                    break
+                if run["trigger_type"] == "schedule" and run["status"] in {"queued", "running"}:
+                    self.db.transition_run(run["id"], "interrupted", error_code="process_restart")
+                    recovered += 1
+                    break
         if recovered:
             logger.warning("Recovered {} interrupted routine run(s)", recovered)
         self._backfill_next_runs()
@@ -334,6 +345,7 @@ class AutomationScheduler:
             "plan_id",
             "plan_version",
             "delivery_channels",
+            "shared_delivery",
             "schedule_json",
             "timezone",
             "schedule",

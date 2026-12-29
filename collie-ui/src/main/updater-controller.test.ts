@@ -14,7 +14,15 @@ class FakeUpdater extends EventEmitter implements AutoUpdaterLike {
   autoDownload = true
   autoInstallOnAppQuit = true
   allowPrerelease = false
-  channel: string | null = null
+  allowDowngrade = false
+  private selectedChannel: string | null = null
+  get channel(): string | null {
+    return this.selectedChannel
+  }
+  set channel(value: string | null) {
+    this.selectedChannel = value
+    this.allowDowngrade = true
+  }
   checkForUpdates = vi.fn(async () => undefined)
   downloadUpdate = vi.fn(async () => undefined)
   quitAndInstall = vi.fn()
@@ -30,6 +38,7 @@ describe('UpdateController', () => {
     expect(updater.autoInstallOnAppQuit).toBe(false)
     expect(updater.allowPrerelease).toBe(true)
     expect(updater.channel).toBe('alpha')
+    expect(updater.allowDowngrade).toBe(false)
 
     await controller.check()
     updater.emit('update-available', { version: '0.1.0-alpha.2' })

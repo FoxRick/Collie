@@ -688,7 +688,8 @@ async def test_process_direct_records_tool_error(make_loop, db: CollieDB) -> Non
     await _wait_for_tool(db)
     tool = db.list_tool_events(turn_id=turn["id"])[0]
     assert tool["status"] == "error"
-    assert "tool boom" in (tool["error_message"] or "")
+    assert "tool boom" not in str(tool)
+    assert "Check before retrying" in tool["error_message"]
 
 
 async def test_process_direct_records_error_turn(make_loop, db: CollieDB) -> None:

@@ -1,10 +1,9 @@
 import { existsSync, mkdirSync, realpathSync } from 'fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 
-// Release gate for both development and packaged Next. Change only this
-// constant to false after approved profile migration and release cutover.
-// No runtime flag can opt out. An explicit preview stays isolated afterwards.
-const ISOLATE_NEXT_BY_DEFAULT = true
+// Production keeps Electron's installed userData and the original Collie home.
+// Source builds always use an isolated profile. Packaged QA can opt in with
+// COLLIE_PREVIEW_ROOT or the matching pair of preview directory overrides.
 
 interface PreviewProfile {
   root: string
@@ -56,11 +55,16 @@ function previewPaths(env: NodeJS.ProcessEnv): PreviewProfile {
 }
 
 // Recheck the exact environment at every spawn, including crash recovery.
-export function isPreviewEnvironment(env: NodeJS.ProcessEnv): boolean {
-  if (!ISOLATE_NEXT_BY_DEFAULT && env.COLLIE_PREVIEW_ROOT === undefined &&
-      env.COLLIE_ELECTRON_USER_DATA === undefined) return false
+export function isPreviewEnvironment(env: NodeJS.ProcessEnv, expectedRoot: string | null): boolean {
+  if (expectedRoot === null) {
+    if (env.COLLIE_PREVIEW_ROOT !== undefined || env.COLLIE_ELECTRON_USER_DATA !== undefined ||
+        env.COLLIE_AUTHENTICATED_PILOT === '1') {
+      throw new Error('Unexpected preview settings for the installed profile.')
+    }
+    return false
+  }
   const { root, home, userData } = previewPaths(env)
-  if (env.COLLIE_PREVIEW_ROOT !== root || env.COLLIE_HOME !== home ||
+  if (root !== expectedRoot || env.COLLIE_PREVIEW_ROOT !== root || env.COLLIE_HOME !== home ||
       env.COLLIE_ELECTRON_USER_DATA !== userData) {
     throw new Error('The isolated preview profile is incomplete or has changed.')
   }
@@ -111,13 +115,14 @@ export function configurePreview(
       throw new Error('A pilot requires development or unpacked output and a new absolute COLLIE_PREVIEW_ROOT.')
     }
   }
+  const explicit = env.COLLIE_PREVIEW_ROOT !== undefined || env.COLLIE_ELECTRON_USER_DATA !== undefined
+  if (app.isPackaged && !explicit) return null
+
   const appData = app.getPath('appData')
   const defaults = { userData: app.getPath('userData'), home: originalHome }
-  const defaultRoot = join(appData, 'Collie Next Preview', app.isPackaged ? 'packaged' : 'development')
-  const options = ISOLATE_NEXT_BY_DEFAULT && env.COLLIE_PREVIEW_ROOT === undefined &&
-    env.COLLIE_ELECTRON_USER_DATA === undefined
-    ? { ...env, COLLIE_PREVIEW_ROOT: defaultRoot }
-    : env
+  const options = explicit ? env : {
+    ...env, COLLIE_PREVIEW_ROOT: join(appData, 'Collie Next Preview', 'development')
+  }
   const preview = preparePreview(options, defaults, [join(appData, 'Collie'), join(appData, 'collie')])
   if (preview) {
     app.setPath('userData', preview.userData)

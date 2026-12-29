@@ -7,6 +7,7 @@ import AccountOnboarding from './screens/AccountOnboarding'
 import ChatScreen from './screens/ChatScreen'
 import CollieFace from './components/CollieFace'
 import type { AppView } from './lib/navigation'
+import { profileRecoveryMessage } from '../../shared/recovery'
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
 
 export type Screen = BootScreen
@@ -63,6 +64,10 @@ function SignedInApp(): React.JSX.Element {
 
     const probeController = new BootProbeController({
       getStatus: () => collieClient.getStatus(10_000),
+      getRecoveryMessage: async () => {
+        const core = await window.collie?.coreState()
+        return core?.state === 'failed' ? profileRecoveryMessage(core.error) : undefined
+      },
       injectSecrets,
       configure: () => collieClient.configure(),
       wakeMessengers: () => collieClient.setMessenger('', {}),
@@ -139,6 +144,17 @@ function SignedInApp(): React.JSX.Element {
         <div className="collie-thinking text-sm" style={{ color: 'var(--collie-text-muted)' }}>
           {t('app.loadingSub')}
         </div>
+      </div>
+    )
+  }
+
+  if (screen === 'recovery') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
+        <CollieFace size={80} />
+        <h1 className="text-lg font-medium">Collie couldn't open this profile</h1>
+        <p className="max-w-sm text-center text-sm" role="alert">{offlineMessage}</p>
+        {signOutAction}
       </div>
     )
   }

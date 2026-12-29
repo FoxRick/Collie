@@ -1,3 +1,4 @@
+import { FAILED_UPDATE_COPY } from '../../../../shared/recovery'
 import EngineDiagnostics from './EngineDiagnostics'
 import { ui } from "../../lib/i18n"
 import { useEffect, useState } from 'react'
@@ -10,9 +11,6 @@ const INITIAL_STATUS: RendererUpdateStatus = {
   currentVersion: '',
   failedUpdate: null
 }
-
-const FAILED_UPDATE_COPY =
-  "The last update didn't start properly. Your chats and settings are safe, but this version may be unstable."
 
 export default function UpdateTab(): React.JSX.Element {
   const [status, setStatus] = useState<RendererUpdateStatus>(INITIAL_STATUS)
@@ -109,7 +107,7 @@ export default function UpdateTab(): React.JSX.Element {
               disabled={busy}
               onClick={() => void dismiss()}
             >
-              Keep this version
+              Dismiss notice
             </button>
           </div>
         ) : (

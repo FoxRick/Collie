@@ -1,4 +1,5 @@
 import type { EventEmitter } from 'events'
+import { FAILED_UPDATE_COPY } from '../shared/recovery'
 import {
   emptyUpdateBootRecord,
   evaluateUpdateBootRecord,
@@ -63,6 +64,7 @@ export interface AutoUpdaterLike extends EventEmitter {
   autoInstallOnAppQuit: boolean
   allowPrerelease: boolean
   channel: string | null
+  allowDowngrade: boolean
   checkForUpdates(): Promise<unknown>
   downloadUpdate(): Promise<unknown>
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
@@ -113,6 +115,9 @@ export class UpdateController {
     updater.autoInstallOnAppQuit = false
     updater.allowPrerelease = true
     updater.channel = 'alpha'
+    // electron-updater enables downgrades in the channel setter. Older builds
+    // cannot honor the migration journal once the new core has written data.
+    updater.allowDowngrade = false
 
     // Windows updates: when the published NSIS build was produced with a
     // code-signing certificate (see collie-ui/electron-builder.yml
@@ -241,8 +246,7 @@ export class UpdateController {
       }
       this.setStatus({
         phase: 'rollback',
-        message:
-          'The last update did not start properly. Your chats and settings are safe, but this version may be unstable.'
+        message: FAILED_UPDATE_COPY
       })
     }
     return this.getStatus()
@@ -267,7 +271,7 @@ export class UpdateController {
     this.failedUpdate = null
     this.setStatus({
       phase: 'current',
-      message: 'Keeping this version. Your chats and settings stay as they are.'
+      message: 'Update notice dismissed.'
     })
     return this.getStatus()
   }

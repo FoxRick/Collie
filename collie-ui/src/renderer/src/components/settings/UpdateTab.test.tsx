@@ -96,10 +96,10 @@ describe('UpdateTab failed-update banner', () => {
     window.collie = mockBridge(FAILED_STATUS)
     await renderTab()
 
-    expect(container.textContent).toContain("didn't start properly")
-    expect(container.textContent).toContain('Your chats and settings are safe')
+    expect(container.textContent).toContain("did not start properly")
+    expect(container.textContent).toContain('Do not downgrade')
     const button = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Keep this version')
+      b.textContent?.includes('Dismiss notice')
     )
     expect(button).toBeTruthy()
   })
@@ -108,7 +108,7 @@ describe('UpdateTab failed-update banner', () => {
     window.collie = mockBridge({ phase: 'current', currentVersion: '0.1.0-alpha.5', failedUpdate: null })
     await renderTab()
 
-    expect(container.textContent).not.toContain("didn't start properly")
+    expect(container.textContent).not.toContain("did not start properly")
   })
 
   it('dismisses the notice through the bridge and clears the banner', async () => {
@@ -121,13 +121,13 @@ describe('UpdateTab failed-update banner', () => {
     await renderTab()
 
     const button = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Keep this version')
+      b.textContent?.includes('Dismiss notice')
     )
     await act(async () => {
       button!.click()
     })
 
     expect(dismiss).toHaveBeenCalledOnce()
-    expect(container.textContent).not.toContain("didn't start properly")
+    expect(container.textContent).not.toContain("did not start properly")
   })
 })
