@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setEngine } from '../lib/engine'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,6 +93,7 @@ describe('ChatScreen starter-conversation opening', () => {
   let desktopOff: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
+    setEngine('legacy')
     ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
       .IS_REACT_ACT_ENVIRONMENT = true
     localStorage.clear()
@@ -126,6 +128,7 @@ describe('ChatScreen starter-conversation opening', () => {
   })
 
   afterEach(() => {
+    setEngine('waiting')
     act(() => root.unmount())
   })
 

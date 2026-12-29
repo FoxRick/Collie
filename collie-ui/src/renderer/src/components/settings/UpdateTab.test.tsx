@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CollieClient } from '../../lib/ipc'
 import UpdateTab from './UpdateTab'
 
 type RendererUpdateStatus = Awaited<ReturnType<Window['collie']['updateStatus']>>
@@ -51,6 +52,44 @@ async function renderTab(): Promise<void> {
     root.render(<UpdateTab />)
   })
 }
+
+it('hydrates diagnostics, drops stale responses and clears on disconnect', async () => {
+  window.collie = mockBridge(FAILED_STATUS)
+  let publish!: (event: unknown) => void
+  window.collie.onCoreEvent = (listener) => {
+    publish = listener
+    return () => {}
+  }
+  window.collie.engineState = async () => ({ source: 'upstream', version: '0.5.1', capabilities: ['skills'] })
+  const client = new CollieClient(3818)
+  await renderTab()
+  await act(async () => client.connect())
+  expect(container.textContent).toContain('Upstream 0.5.1')
+  expect(container.textContent).toContain('Skills · Supported')
+  expect(container.textContent).toContain('Temporary chat · Unavailable')
+  act(() => publish({ type: 'connection_closed' }))
+  expect(container.textContent).not.toContain('0.5.1')
+  await act(async () => {
+    client.disconnect()
+    client.connect()
+    publish({ type: 'ready', protocol: 1 })
+  })
+  expect(container.textContent).toContain('older engine')
+  act(() => client.disconnect())
+  expect(container.textContent).not.toContain('older engine')
+  await act(async () => {
+    client.connect()
+    client.disconnect()
+  })
+  expect(container.textContent).toContain('Waiting for Collie')
+})
+
+it('offers no updater actions in an isolated preview', async () => {
+  window.collie = mockBridge({ phase: 'idle', currentVersion: 'preview', preview: true, failedUpdate: null })
+  await renderTab()
+  expect(container.textContent).toContain('Updates are disabled')
+  expect(container.querySelector('button')).toBeNull()
+})
 
 describe('UpdateTab failed-update banner', () => {
   it('renders the failure banner from failedUpdate even when phase is current', async () => {

@@ -55,10 +55,10 @@ function call(
   }))
 }
 
-beforeEach(() => setRuntimeAccess(Date.now() + 60_000))
+beforeEach(() => setRuntimeAccess({ id: 'synthetic-owner', expiresAt: Date.now() + 60_000 }))
 
 afterEach(() => {
-  setRuntimeAccess(0)
+  setRuntimeAccess(null)
   stopKeychainServer()
   resetSecureStorageCache()
 })
@@ -94,6 +94,12 @@ describe('main-process keychain bridge', () => {
     expect(noInferenceAuth.status).toBe(401)
     const badPath = await call(port, token, '/nope', { data: 'AA==' })
     expect(badPath.status).toBe(404)
+  })
+
+  it('preserves guarded key storage without forwarding pilot inference requests', async () => {
+    const { port, token } = (await startKeychainServer(false))!
+    expect((await call(port, token, '/inference/v1/chat/completions', { data: 'AA==' })).status).toBe(403)
+    expect((await call(port, token, '/encrypt', { data: 'AA==' })).status).toBe(200)
   })
 
   it('encrypts then decrypts a payload losslessly', async () => {

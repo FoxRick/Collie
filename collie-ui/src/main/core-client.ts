@@ -22,10 +22,10 @@
  *     them to the renderer.
  * The token is never exposed to the renderer through any of these.
  */
-import { coreState, ipcToken, onCoreReady } from './python'
+import { coreState, expectedEngineSource, ipcToken, onCoreReady } from './python'
 import { loadSecrets } from './secrets'
 import { canUseRuntime, requireRuntimeAccess } from './runtime-access'
-import { parseEngineInfo } from '../shared/engine'
+import { commandCapability, parseEngineInfo, supports, type EngineState } from '../shared/engine'
 
 const CONNECT_TIMEOUT_MS = 5000
 const COMMAND_TIMEOUT_MS = 10_000
@@ -201,6 +201,7 @@ export async function commandWithCore(
  * out to the onCoreEvent subscribers so main can forward it to the renderer.
  */
 class CoreBroker {
+  engine: EngineState = 'waiting'
   private socket: WebSocket | null = null
   private connecting: Promise<WebSocket> | null = null
   private cancelConnect: (() => void) | null = null
@@ -277,6 +278,7 @@ class CoreBroker {
         clearTimeout(timer)
         this.connecting = null
         this.cancelConnect = null
+        this.engine = 'waiting'
         this.socket = ws
         this.reconnectAttempts = 0
         resolve(ws)
@@ -293,6 +295,8 @@ class CoreBroker {
           return
         }
         this.socket = null
+        this.engine = 'waiting'
+        this.emit({ type: 'connection_closed' })
         this.failPending(new Error(CONNECTION_INTERRUPTED_MESSAGE))
         this.scheduleReconnect()
       }
@@ -330,10 +334,16 @@ class CoreBroker {
       // when no caller is waiting (mirrors the old renderer transport).
       return
     }
-    if (type === 'ready' && 'engine' in frame) {
+    if (type === 'ready') {
       const { engine, ...ready } = frame
       const info = ready.protocol === 1 ? parseEngineInfo(engine) : undefined
-      this.emit(info ? { ...ready, engine: info } : ready)
+      const expected = expectedEngineSource()
+      const legacy = expected === 'vendored' && ready.protocol === 1 && !('engine' in frame)
+      this.engine = legacy ? 'legacy'
+        : info && info.source === expected ? info : 'incompatible'
+      this.emit(this.engine === 'incompatible'
+        ? { ...ready, engineIncompatible: true }
+        : info ? { ...ready, engine: info } : ready)
       return
     }
     this.emit(frame)
@@ -341,7 +351,12 @@ class CoreBroker {
 
   /** Send a command frame and resolve with its 'ok'/'error' reply. */
   async send(type: string, id: string, payload: Record<string, unknown>): Promise<unknown> {
+    const capability = commandCapability(type, payload)
     const ws = await this.ensureConnected()
+    if (ws !== this.socket || (capability && !supports(this.engine, capability)) ||
+        ((type === 'chat' || type === 'steer' || type === 'approve_plan') && typeof this.engine === 'string' && this.engine !== 'legacy')) {
+      throw new Error('This feature is unavailable. Check the local engine in Settings under Updates.')
+    }
     requireRuntimeAccess()
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
@@ -376,6 +391,8 @@ class CoreBroker {
   }
 
   stop(): void {
+    this.engine = 'waiting'
+    this.emit({ type: 'connection_closed' })
     this.cancelConnect?.()
     this.reconnectAttempts = 0
     if (this.retryTimer) {
@@ -395,6 +412,11 @@ class CoreBroker {
 }
 
 const coreBroker = new CoreBroker()
+
+export function currentEngine(): EngineState {
+  requireRuntimeAccess()
+  return coreBroker.engine
+}
 
 /** Send one renderer command to the core and await its reply. */
 export function coreSend(frame: CoreCommandFrame): Promise<unknown> {

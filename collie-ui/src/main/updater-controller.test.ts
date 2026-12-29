@@ -127,6 +127,26 @@ describe('UpdateController boot verification', () => {
     return new UpdateController(updater, version, true, tracker, undefined, bootRecordPath)
   }
 
+  it('leaves preview boot records untouched across every update action', async () => {
+    const installed = controllerFor('1.0.0')
+    expect(installed.getStatus().preview).toBeUndefined()
+    writeUpdateBootRecord(bootRecordPath, {
+      lastGoodVersion: '1.0.0', pendingVersion: '1.1.0', previousVersion: '1.0.0',
+      updatedAt: new Date().toISOString()
+    })
+    const before = readUpdateBootRecord(bootRecordPath)
+    expect(before).toBeTruthy()
+    const preview = new UpdateController(null, '1.1.0', false, new ActiveWorkTracker(), undefined, bootRecordPath)
+    preview.evaluateBoot(true)
+    preview.evaluateBoot(false)
+    preview.dismissUpdateFailure()
+    await preview.check()
+    await preview.download()
+    expect(preview.restartAndInstall().installed).toBe(false)
+    expect(preview.getStatus()).toMatchObject({ phase: 'idle', preview: true, failedUpdate: null })
+    expect(readUpdateBootRecord(bootRecordPath)).toEqual(before)
+  })
+
   it('records the pending install before quitting to install', () => {
     const updater = new FakeUpdater()
     const tracker = new ActiveWorkTracker()

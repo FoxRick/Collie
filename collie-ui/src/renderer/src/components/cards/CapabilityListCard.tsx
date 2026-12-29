@@ -1,3 +1,5 @@
+import { useEngine } from '../../lib/engine'
+import { supports } from '../../../../shared/engine'
 import { Bot, LockKeyhole, Play, Shapes, Workflow } from 'lucide-react'
 
 interface Props {
@@ -17,6 +19,7 @@ function compose(command: string): void {
 
 export default function CapabilityListCard({ data }: Props): React.JSX.Element {
   const kind = data.kind === 'skill' ? 'skill' : 'agent'
+  const supported = supports(useEngine(), kind === 'agent' ? 'subagents' : 'skills')
   const items = Array.isArray(data.items)
     ? data.items.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     : []
@@ -30,7 +33,7 @@ export default function CapabilityListCard({ data }: Props): React.JSX.Element {
       <div className="capability-grid">
         {items.map((item) => {
           const name = String(item.name || '')
-          const available = item.available !== false
+          const available = supported && item.available !== false
           const emoji = kind === 'agent'
             ? (agentEmoji[name.toLowerCase()] || '🐕')
             : '✨'

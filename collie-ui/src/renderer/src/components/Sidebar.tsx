@@ -71,6 +71,7 @@ export default function Sidebar({
   const [accountSignedIn, setAccountSignedIn] = useState<boolean | null>(null)
   useEffect(() => {
     let cancelled = false
+    if (window.account?.authenticatedPilot) return
     window.account?.getState?.()
       .then((state) => { if (!cancelled) setAccountSignedIn(Boolean(state?.signedIn)) })
       .catch(() => { if (!cancelled) setAccountSignedIn(false) })
@@ -458,12 +459,12 @@ export default function Sidebar({
         >
           {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
-        <button type="button" onClick={() => setFeedbackOpen(true)}
+        {!window.account?.authenticatedPilot && <button type="button" onClick={() => setFeedbackOpen(true)}
           className="sidebar-feedback sidebar-footer-row mx-4 mb-2 flex items-center gap-2 px-3 py-2.5 text-sm transition"
           title={ui("Submit Feedback")} aria-label={ui("Submit Feedback")} aria-haspopup="dialog">
           <MessageCircle size={16} aria-hidden="true" />
           <span>{ui("Submit Feedback")}</span>
-        </button>
+        </button>}
         <button
           onClick={() => onNavigate('settings')}
           className={`sidebar-settings sidebar-footer-row mx-4 mb-4 flex items-center gap-2 px-3 py-2.5 text-sm transition ${activeView === 'settings' ? 'is-active' : ''}`}

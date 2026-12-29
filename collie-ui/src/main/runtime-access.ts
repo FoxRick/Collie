@@ -1,12 +1,23 @@
-// Process-local lease populated only from a Supabase-verified desktop session.
-let expiresAt = 0
+import type { VerifiedAccount } from './account-auth'
 
-export function setRuntimeAccess(expiry: number): void {
-  expiresAt = expiry
+// Keep only the identity and expiry from the verified session. Never retain
+// the access token or publish identity through the renderer's coreState.
+type RuntimeLease = Pick<VerifiedAccount, 'id' | 'expiresAt'>
+let lease: RuntimeLease | null = null
+
+export function setRuntimeAccess(account: RuntimeLease | null): void {
+  lease = account && account.id.trim() && account.id === account.id.trim() &&
+    !account.id.includes('\0') && Number.isFinite(account.expiresAt) && account.expiresAt > Date.now()
+    ? { id: account.id, expiresAt: account.expiresAt }
+    : null
+}
+
+export function runtimeAccountId(): string | null {
+  return lease && Date.now() < lease.expiresAt ? lease.id : null
 }
 
 export function canUseRuntime(): boolean {
-  return Date.now() < expiresAt
+  return runtimeAccountId() !== null
 }
 
 export function requireRuntimeAccess(): void {

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollieEvent } from './lib/ipc'
+import { setEngine } from './lib/engine'
 import App from './App'
 
 const bridge = vi.hoisted(() => {
@@ -54,6 +55,8 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.clearAllMocks()
+  bridge.client.connect.mockImplementation(() => setEngine('legacy'))
+  bridge.client.disconnect.mockImplementation(() => setEngine('waiting'))
   bridge.client.getStatus.mockResolvedValue({ configured: false })
   bridge.desktopAccess.mockResolvedValue(false)
   bridge.secretCount.mockResolvedValue(0)
