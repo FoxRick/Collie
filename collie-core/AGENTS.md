@@ -72,6 +72,10 @@ schemas; `tests/collie/test_prompt_hashes.py` covers the hash telemetry
 
 ## Architecture Notes
 
+- **Engine construction**: `CollieRuntime._build_loop()` supplies the workspace,
+  provider, bus, sessions and Collie services to `collie_core.engine.build_agent_loop`.
+  Keep version-specific loop construction, tool registration and subagent wiring
+  in `collie_core/engine/`. Both desktop and headless use this same path.
 - **Chat flow**: Electron renderer → `collie_core/ipc/server.py` (WebSocket
   JSON protocol) → `AgentLoop.process_direct` → provider → streamed deltas
   back as `thinking`/`delta`/`message` events → messages persisted in
