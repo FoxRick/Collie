@@ -236,6 +236,7 @@ HOST_DEPENDENCIES: dict[str, frozenset[str]] = {
         {
             "_chat_tasks",
             "_run_chat_turn",
+            "_track_chat_task",
             "broadcast",
             "db",
         }
