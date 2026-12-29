@@ -86,6 +86,8 @@ are not part of this public source tree.
     self-review". Review cards (`gardener_suggestion`) render in chat with
     Approve/Dismiss/Undo.
 
+- `collie_core/engine/` assembles the active agent loop and describes its desktop
+  capabilities. See the [migration plan](engineering/architecture/nanobot-upstream-migration.md).
 - `nanobot/` contains the adapted upstream engine. Changes should remain
   surgical and preserve third-party attribution.
 - **IPC surface** (architecture: `docs/engineering/architecture/ipc-command-modules.md`):
@@ -120,6 +122,8 @@ text-only scope and provider-retention caveat.
   secret storage, tray and window behavior, and privileged IPC handlers.
   A verified Collie desktop session gates core startup, restarts, and commands.
 - `src/preload/` exposes the narrow renderer bridge.
+- Electron main validates optional protocol 1 `ready.engine` metadata before
+  forwarding it to the renderer. See the [desktop migration](engineering/architecture/nanobot-desktop.md).
 - The composer portrait is a fixed painted head with local facial-expression
   atlases and one Canvas 2D renderer. It has no pointer tracking or exposed
   desktop-pointer IPC. See [composer portrait](product/features/composer-portrait.md).

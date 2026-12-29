@@ -11,16 +11,16 @@
 
 ## Source inventory
 
-- Core Python files: **605**
-- Core Python test files: **268**
-- Desktop TypeScript/TSX files: **237**
+- Core Python files: **610**
+- Core Python test files: **269**
+- Desktop TypeScript/TSX files: **238**
 - Desktop test files: **91**
-- Active Markdown docs: **55**
+- Active Markdown docs: **59**
 - Archived Markdown docs: **0**
 
 ## Collie-owned core module groups
 
-`automations`, `browser`, `catalog`, `collaboration`, `computer`, `connectors`, `db_domains`, `gardener`, `ipc`, `memory`, `messengers`, `permissions`, `pet`, `plans`, `providers`, `routines`, `services`, `subagents`, `telemetry`, `things`, `tools`, `undo`
+`automations`, `browser`, `catalog`, `collaboration`, `computer`, `connectors`, `db_domains`, `engine`, `gardener`, `ipc`, `memory`, `messengers`, `permissions`, `pet`, `plans`, `providers`, `routines`, `services`, `subagents`, `telemetry`, `things`, `tools`, `undo`
 
 ## Required orientation files
 
