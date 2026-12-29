@@ -1840,3 +1840,89 @@ async def test_read_write_file_rejects_escape_paths(
     assert not (tmp_path / "outside.txt").exists()
     assert not (tmp_path / "Windows" / "evil.txt").exists()
     await ws.close()
+
+
+@pytest.mark.asyncio
+async def test_busy_chat_rejects_before_acknowledging_or_saving(tmp_path: Path) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Busy")["id"]
+    started = asyncio.Event()
+
+    async def runner(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    srv = CollieIPCServer(db, port=_free_port(), chat_runner=runner)
+    await srv.start()
+    ws = await _connect(srv)
+    try:
+        await _send(ws, type="chat", id="first", conversation_id=cid, content="First")
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await _send(
+            ws, type="chat", id="second", conversation_id=cid, content="Second",
+            project_path=str(tmp_path),
+        )
+        replies = []
+        while True:
+            frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=2))
+            if frame.get("id") == "second":
+                replies.append(frame["type"])
+                if frame["type"] == "error":
+                    break
+        assert (replies, [m["content"] for m in db.get_messages(cid)]) == (["error"], ["First"])
+        assert not db.get_conversation(cid)["project_path"]
+    finally:
+        await ws.close()
+        await srv.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["ack", "broadcast"])
+async def test_slow_ack_keeps_turn_reserved_and_stoppable(tmp_path: Path, phase: str) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Busy")["id"]
+    sending = asyncio.Event()
+    release = asyncio.Event()
+    replies = []
+    calls = []
+
+    class Client:
+        async def send(self, raw):
+            frame = json.loads(raw)
+            replies.append((frame["id"], frame["type"]))
+            if phase == "ack" and frame["id"] == "first":
+                sending.set()
+                await release.wait()
+
+    async def runner(content, **kwargs):
+        calls.append(content)
+        return FakeOutbound("Done")
+
+    class SlowServer(CollieIPCServer):
+        async def broadcast(self, payload):
+            if phase == "broadcast" and payload.get("message", {}).get("role") == "user":
+                sending.set()
+                await release.wait()
+
+    srv = SlowServer(db, chat_runner=runner)
+    first = asyncio.create_task(
+        srv._cmd_chat(Client(), {"conversation_id": cid, "id": "first", "content": "First"})
+    )
+    try:
+        await asyncio.wait_for(sending.wait(), timeout=2)
+        await srv._cmd_chat(Client(), {"conversation_id": cid, "id": "second", "content": "Second"})
+        assert replies == [("first", "ok"), ("second", "error")]
+        turn = srv._chat_tasks[cid]
+        stopped = await srv._cmd_stop(Client(), {"conversation_id": cid})
+        assert stopped["stopped"]
+        release.set()
+        await first
+        await asyncio.wait_for(turn, timeout=2)
+        assert calls == []
+        assert [m["content"] for m in db.get_messages(cid)] == ["First", "Stopped."]
+    finally:
+        release.set()
+        await first
+        await srv.stop()
+        db.close()

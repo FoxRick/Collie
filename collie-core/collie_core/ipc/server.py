@@ -1626,6 +1626,24 @@ class CollieIPCServer(
                 file_access_scope = {"mode": raw_mode}
                 if raw_mode == "chosen_folders":
                     file_access_scope["roots"] = [str(root) for root in roots]
+
+        async def reject_busy_turn() -> bool:
+            active = self._chat_tasks.get(conv_id)
+            if active is None or active.done():
+                return False
+            await self._send(
+                connection,
+                {
+                    "type": "error",
+                    "id": frame.get("id"),
+                    "message": "One sec — still chewing on the last one!",
+                },
+            )
+            return True
+
+        # Attachments always start a turn. Reject before writing any uploads.
+        if raw_attachments and await reject_busy_turn():
+            return
         media_paths: list[str] = []
         attachment_meta: list[dict[str, Any]] = []
         if raw_attachments:
@@ -1665,11 +1683,12 @@ class CollieIPCServer(
             conv_id = conversation["id"]
             self.db.set_conversation_mode(conv_id, "execute")
             conversation["execution_mode"] = "execute"
-        elif project_path and conversation.get("project_path") != project_path:
-            self.db.set_conversation_project(conv_id, project_path)
-            conversation["project_path"] = project_path
         else:
-            project_path = conversation.get("project_path")
+            project_path = selected_project_path
+
+        def save_project() -> None:
+            if project_path and conversation.get("project_path") != project_path:
+                self.db.set_conversation_project(conv_id, project_path)
 
         command_result: dict[str, Any] | None = None
         agent_content = content
@@ -1686,6 +1705,7 @@ class CollieIPCServer(
             and self._command_requires_approval is not None
             and self._command_requires_approval(content)
         ):
+            save_project()
             # Approval-gated commands (/model switch) await a user approval
             # that resolves over THIS socket. Run them in a background task
             # so the receive loop stays free to process resolve_approval —
@@ -1809,6 +1829,12 @@ class CollieIPCServer(
                 if isinstance(raw_message_metadata, dict):
                     message_metadata = dict(raw_message_metadata)
 
+        # Control commands such as /stop must still work during a live turn.
+        handled = bool(command_result and command_result.get("handled"))
+        if not handled and await reject_busy_turn():
+            return
+        save_project()
+
         # First real reply in the starter thread: remember the user's name
         # (approval-free ProfileStore write; whatever they said, or nothing).
         # Commands never count as a name.
@@ -1830,19 +1856,52 @@ class CollieIPCServer(
             if content and self._title_generator is not None:
                 title_request = (content, title)
 
-        await self._send(
-            connection,
-            {
-                "type": "ok",
-                "id": frame.get("id"),
-                "data": {
-                    "conversation_id": conv_id,
-                    "message": user_msg,
-                    "command_handled": bool(command_result and command_result.get("handled")),
+        # Reserve the turn before yielding to a slow client. Another connection
+        # can stop it, but the model must wait for the user message broadcast.
+        task = None
+        message_sent = asyncio.Event()
+        if not handled and self._chat_runner is not None:
+            mode = str(
+                frame.get("execution_mode")
+                or ("execute" if created_conversation else conversation.get("execution_mode"))
+                or "execute"
+            )
+            self.db.set_conversation_mode(conv_id, mode)
+            task = asyncio.create_task(
+                self._run_chat_turn(
+                    conv_id,
+                    agent_content,
+                    media_paths,
+                    execution_mode=mode,
+                    project_path=project_path,
+                    file_access_scope=file_access_scope,
+                    message_metadata=message_metadata,
+                    title_request=title_request,
+                    message_sent=message_sent,
+                )
+            )
+            self._track_chat_task(conv_id, task)
+
+        try:
+            await self._send(
+                connection,
+                {
+                    "type": "ok",
+                    "id": frame.get("id"),
+                    "data": {
+                        "conversation_id": conv_id,
+                        "message": user_msg,
+                        "command_handled": handled,
+                    },
                 },
-            },
-        )
-        await self.broadcast({"type": "message", "conversation_id": conv_id, "message": user_msg})
+            )
+            await self.broadcast({"type": "message", "conversation_id": conv_id, "message": user_msg})
+        except BaseException:
+            if task is not None:
+                self._cancel_turn(task)
+            raise
+        else:
+            message_sent.set()
 
         if command_result and command_result.get("handled"):
             assistant_msg = self.db.add_message(
@@ -1870,37 +1929,6 @@ class CollieIPCServer(
                 }
             )
             return
-
-        if conv_id in self._chat_tasks and not self._chat_tasks[conv_id].done():
-            await self._send(
-                connection,
-                {
-                    "type": "error",
-                    "id": frame.get("id"),
-                    "message": "One sec — still chewing on the last one!",
-                },
-            )
-            return
-
-        mode = str(
-            frame.get("execution_mode")
-            or ("execute" if created_conversation else conversation.get("execution_mode"))
-            or "execute"
-        )
-        self.db.set_conversation_mode(conv_id, mode)
-        task = asyncio.create_task(
-            self._run_chat_turn(
-                conv_id,
-                agent_content,
-                media_paths,
-                execution_mode=mode,
-                project_path=project_path,
-                file_access_scope=file_access_scope,
-                message_metadata=message_metadata,
-                title_request=title_request,
-            )
-        )
-        self._track_chat_task(conv_id, task)
 
     async def _run_approval_command_task(
         self,
@@ -2058,6 +2086,7 @@ class CollieIPCServer(
         file_access_scope: dict[str, Any] | None = None,
         message_metadata: dict[str, Any] | None = None,
         title_request: tuple[str, str] | None = None,
+        message_sent: asyncio.Event | None = None,
     ) -> None:
         streamed = False
         parts: list[str] = []
@@ -2267,6 +2296,8 @@ class CollieIPCServer(
                 # Keep the stop flag through cleanup so repeated stops are harmless.
                 raise asyncio.CancelledError
             self._queued_turns.pop(task, None)
+            if message_sent is not None:
+                await message_sent.wait()
             if run_id:
                 self.db.transition_run(run_id, "running")
                 await self.broadcast({"type": "run_started", "run": self.db.get_run(run_id)})
