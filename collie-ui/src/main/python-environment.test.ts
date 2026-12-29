@@ -59,6 +59,30 @@ it('rejects missing or modified shared Node even with alternate executables on P
   }
 })
 
+it('verifies the entire driver with one reusable read buffer, including a short final read', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'collie-driver-'))
+  const driver = join(root, 'python', 'Lib', 'site-packages', 'playwright', 'driver')
+  const bytes = Buffer.alloc(8 * 1024 * 1024 + 17, 0x61)
+  bytes[bytes.length - 1] = 0x7a
+  const expected = createHash('sha256').update(bytes).digest('hex')
+  const prototype = Object.getPrototypeOf(createHash('sha256'))
+  const update = vi.spyOn(prototype, 'update')
+  const digest = vi.spyOn(prototype, 'digest')
+  try {
+    mkdirSync(driver, { recursive: true })
+    writeFileSync(join(driver, 'node.exe'), bytes)
+    await expect(configureWindowsNode({}, root)).rejects.toThrow(/Unexpected Node/)
+    expect(digest.mock.results[0]?.value).toBe(expected)
+    const chunks = update.mock.calls.map(([chunk]) => chunk as Buffer)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(new Set(chunks.map(chunk => chunk.buffer)).size).toBe(1)
+  } finally {
+    update.mockRestore()
+    digest.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('puts verified Node first while preserving the Windows search path regardless of case', async () => {
   const root = mkdtempSync(join(tmpdir(), 'collie-path-'))
   const driver = join(root, 'python', 'Lib', 'site-packages', 'playwright', 'driver')

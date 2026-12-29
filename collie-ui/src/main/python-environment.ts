@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
-import { createReadStream, existsSync } from 'fs'
+import { existsSync } from 'fs'
+import { open } from 'fs/promises'
 import { join } from 'path'
 
 // Playwright 1.64.1 win_amd64, Node 24.22.1. Also pinned in packaged_probe.py.
@@ -9,7 +10,19 @@ export async function configureWindowsNode(env: NodeJS.ProcessEnv, core: string)
   const driver = join(core, 'python', 'Lib', 'site-packages', 'playwright', 'driver')
   const node = join(driver, 'node.exe')
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(node, { highWaterMark: 4 * 1024 * 1024 })) hash.update(chunk)
+  // Electron can retain a stream's worth of allocated chunks until the next GC.
+  // Hash.update consumes each slice synchronously, so one read buffer suffices.
+  const buffer = Buffer.alloc(1024 * 1024)
+  const file = await open(node, 'r')
+  try {
+    for (;;) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, null)
+      if (!bytesRead) break
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    await file.close()
+  }
   if (hash.digest('hex') !== nodeDigest) throw new Error('Unexpected Node executable')
 
   // Windows names are case-insensitive, but a spread copy of process.env is not.
