@@ -295,6 +295,7 @@ export default function ChatScreen({
 
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null) => {
     const token = ++loadTokenRef.current
+    if (id !== activeIdRef.current) setMessages([])
     setActiveId(id)
     setSkillOffer(null)
     setStreamText('')
@@ -1218,7 +1219,7 @@ export default function ChatScreen({
           {otherApprovals.length > 0 ? (
             <div className="mx-4 mb-2 text-sm" role="status">
               Approval needed in another chat.{' '}
-              <button type="button" onClick={() => { setActiveId(otherApprovals[0].conversation_id!); onNavigate('chat') }}>
+              <button type="button" onClick={() => selectConversation(otherApprovals[0].conversation_id!)}>
                 Open {conversations.find((item) => item.id === otherApprovals[0].conversation_id)?.title || 'chat'}
               </button>
             </div>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachmentDraft, CollieEvent, CollieMessage, TaskState } from '../lib/ipc'
 
 interface ChatInputProps {
+  workspace: string
   text: string
   setText: (value: string) => void
   attachments: AttachmentDraft[]
@@ -31,6 +32,7 @@ const hooks = vi.hoisted(() => {
     listCommands: vi.fn(),
     listPendingApprovals: vi.fn(),
     getMessages: vi.fn(),
+    listThings: vi.fn().mockResolvedValue({ things: [] }),
     getActiveTask: vi.fn(),
     chat: vi.fn(),
     steerConversation: vi.fn(),
@@ -166,18 +168,37 @@ describe('ChatScreen paced assistant completion order', () => {
     expect(hooks.client.chat).toHaveBeenCalledOnce()
   })
 
-  it('shows another chat approval only after opening its chat', async () => {
-    await act(async () => hooks.chatInput().onSend('hello', []))
+  it('switches the transcript, live stream and project when opening an approval in another chat', async () => {
+    hooks.client.listConversations.mockResolvedValue({ conversations: [
+      { id: 'child', title: 'Destination', project_path: 'C:/destination' }
+    ] })
+    let resolveHistory!: (data: { messages: CollieMessage[] }) => void
+    hooks.client.getMessages.mockReturnValueOnce(new Promise(resolve => { resolveHistory = resolve }))
+    await act(async () => hooks.chatInput().onProjectChange('C:/source'))
+    await act(async () => hooks.listener()({ type: 'message', conversation_id: conversationId,
+      message: message('original', 'user', 'Source history') }))
+    act(() => hooks.listener()({ type: 'delta', conversation_id: conversationId, text: 'Source stream' }))
+    expect(container.textContent).toContain('Source history')
+    expect(hooks.chatInput().busy).toBe(true)
     await act(async () => hooks.listener()({ type: 'approval_requested', approval: {
       id: 'child-approval', action: 'file_write', resource: 'draft', risk: 'local_write',
       display_json: '{}', conversation_id: 'child'
     } }))
     expect(container.querySelector('[data-approval-sheet]')).toBeNull()
     expect(container.textContent).toContain('Approval needed in another chat')
-    const open = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Open chat')!
+    const open = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Open Destination')!
     await act(async () => open.click())
     expect(container.querySelector('[data-approval-sheet]')).not.toBeNull()
     expect(container.textContent).not.toContain('Approval needed in another chat')
+    expect(container.textContent).not.toContain('Source history')
+    expect(hooks.chatInput().workspace).toBe('C:/destination')
+    expect(hooks.chatInput().busy).toBe(false)
+    await act(async () => resolveHistory({ messages: [
+      { ...message('request', 'user', 'Destination history'), conversation_id: 'child' }
+    ] }))
+    expect(container.textContent).toContain('Destination history')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(container.querySelector('ol')?.dataset.streamText).toBe('')
   })
 
   it('offers provider settings for credential failures without creating an assistant answer', async () => {
