@@ -94,6 +94,11 @@ function assertPortableResources() {
   ], { stdio: 'inherit', windowsHide: true })
   if (result.status !== 0) throw new Error('Upstream provenance check failed.')
   if (process.platform === 'win32') {
+    const probe = spawnSync(python, ['-B', '-m', 'collie_core.services.packaged_probe'], {
+      cwd: core, stdio: 'inherit', windowsHide: true, timeout: 60000,
+      env: { ...process.env, COLLIE_MCP_RUNTIME_ROOT: resolve(resources, 'mcp-runtime') }
+    })
+    if (probe.status !== 0) throw new Error('Packaged MCP runtime verification failed.')
     const native = spawnSync(python, ['-B', '-c',
       'from collie_core.computer.package_check import validate_artifacts; validate_artifacts()'
     ], { cwd: core, stdio: 'inherit', windowsHide: true })

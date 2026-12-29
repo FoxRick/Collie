@@ -1,6 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
-import { coreArguments, inspectDevPythonEnvironment } from './python-environment'
+import { configureWindowsNode, coreArguments, inspectDevPythonEnvironment } from './python-environment'
 
 describe('development Python environment inspection', () => {
   const root = join('C:', 'repo')
@@ -38,4 +40,20 @@ describe('development Python environment inspection', () => {
     expect(result.error).toContain('site-packages exists')
     expect(result.error).toContain('Python 3.12 -m venv')
   })
+})
+
+it('rejects missing or modified shared Node even with alternate executables on PATH', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'collie-node-'))
+  try {
+    const core = join(root, 'collie-core')
+    const driver = join(core, 'python', 'Lib', 'site-packages', 'playwright', 'driver')
+    mkdirSync(driver, { recursive: true })
+    writeFileSync(join(root, 'node.exe'), 'alternate')
+    const env = { Path: root, PLAYWRIGHT_NODEJS_PATH: join(root, 'node.exe') }
+    await expect(configureWindowsNode(env, core)).rejects.toThrow(/ENOENT/)
+    writeFileSync(join(driver, 'node.exe'), 'modified')
+    await expect(configureWindowsNode(env, core)).rejects.toThrow(/Unexpected Node/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

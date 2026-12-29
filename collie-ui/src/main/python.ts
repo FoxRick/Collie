@@ -3,7 +3,7 @@ import { ChildProcess, spawn } from 'child_process'
 import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
 import { join, resolve } from 'path'
-import { coreArguments, inspectDevPythonEnvironment } from './python-environment'
+import { configureWindowsNode, coreArguments, inspectDevPythonEnvironment } from './python-environment'
 import { resetSecretsConsumption } from './secrets'
 import { keychainAddress } from './keychain-server'
 import {
@@ -144,14 +144,22 @@ export async function spawnCore(isDev: boolean, previewRoot: string | null): Pro
   delete env.PYTHONPATH
   delete env.PYTHONHOME
   delete env.VIRTUAL_ENV
-  const nodeDir = join(bundledMcpRuntime(isDev), 'node')
-  const nodeExecutable = join(
-    nodeDir,
-    process.platform === 'win32' ? 'node.exe' : join('bin', 'node')
-  )
-  if (existsSync(nodeExecutable)) {
-    const nodePathDir = process.platform === 'win32' ? nodeDir : join(nodeDir, 'bin')
-    env.PATH = `${nodePathDir}${process.platform === 'win32' ? ';' : ':'}${env.PATH ?? ''}`
+  if (process.platform === 'win32') {
+    const stagedCore = resolve(bundledMcpRuntime(isDev), '..', 'collie-core')
+    if (!isDev || existsSync(stagedCore)) {
+      try {
+        await configureWindowsNode(env, stagedCore)
+      } catch {
+        if (generation !== spawnGeneration) return
+        state = 'failed'
+        lastError = 'I could not verify the bundled Node runtime. Please repair Collie.'
+        return
+      }
+      if (generation !== spawnGeneration || runtimeAccountId() !== accountId) return
+    }
+  } else {
+    const bin = join(bundledMcpRuntime(isDev), 'node', 'bin')
+    if (existsSync(join(bin, 'node'))) env.PATH = bin + ':' + (env.PATH ?? '')
   }
 
   // A leftover process — usually a core from a session that crashed — can still

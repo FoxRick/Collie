@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -22,7 +23,11 @@ def runtime_root() -> Path:
 
 def packaged_probe_paths(root: Path | None = None) -> tuple[Path, Path]:
     base = (root or runtime_root()).resolve()
-    node = base / "node" / ("node.exe" if sys.platform == "win32" else "bin/node")
+    if sys.platform == "win32":
+        site = base.parent / "collie-core" / "python" / "Lib" / "site-packages"
+        node = site / "playwright" / "driver" / "node.exe"
+    else:
+        node = base / "node" / "bin" / "node"
     server = base / "servers" / "mcp-probe-server" / "server.mjs"
     return node, server
 
@@ -31,6 +36,14 @@ async def probe_packaged_mcp(root: Path | None = None) -> list[str]:
     node, server = packaged_probe_paths(root)
     if not node.is_file():
         raise RuntimeError(f"Packaged Node runtime is missing: {node}")
+    if sys.platform == "win32":
+        # Playwright 1.64.1 win_amd64, Node 24.22.1. Also pinned in python-environment.ts.
+        expected = "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5"
+        with node.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                raise RuntimeError("Packaged Node integrity check failed.")
+        if not node.with_name("LICENSE").is_file():
+            raise RuntimeError("Packaged Node license is missing.")
     if not server.is_file():
         raise RuntimeError(f"Packaged MCP probe server is missing: {server}")
 

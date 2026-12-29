@@ -280,25 +280,14 @@ function stageMcpRuntime() {
 }
 
 function stageMcpRuntimeWindows() {
-  const sourceNode = nodeExecutable()
-  if (!existsSync(sourceNode)) {
-    fail(`Node runtime not found at ${sourceNode}. Set COLLIE_NODE_EXE correctly.`)
+  // The pinned Playwright wheel supplies Node and its LICENSE. The packaged
+  // probe below checks the Windows executable before using it over stdio.
+  if (process.env.COLLIE_NODE_EXE) {
+    fail('Windows uses the reviewed Playwright Node runtime. Unset COLLIE_NODE_EXE.')
   }
-
   const runtimeRoot = join(stageParent, 'mcp-runtime')
-  const rel = relative(uiRoot, runtimeRoot)
-  if (!rel || rel.startsWith(`..${sep}`) || rel === '..') {
-    fail(`Refusing to reset MCP staging path outside the UI repository: ${runtimeRoot}`)
-  }
+  if (isSymbolicLink(runtimeRoot)) fail('Refusing a linked MCP staging directory.')
   rmSync(runtimeRoot, { recursive: true, force: true })
-  mkdirSync(join(runtimeRoot, 'node'), { recursive: true })
-  cpSync(sourceNode, join(runtimeRoot, 'node', 'node.exe'), { force: true })
-
-  const nodeLicense = join(dirname(sourceNode), 'LICENSE')
-  if (existsSync(nodeLicense)) {
-    cpSync(nodeLicense, join(runtimeRoot, 'node', 'LICENSE'), { force: true })
-  }
-
   copyTree(
     join(uiRoot, 'runtime', 'mcp-probe-server'),
     join(runtimeRoot, 'servers', 'mcp-probe-server')

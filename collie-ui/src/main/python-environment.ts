@@ -1,5 +1,25 @@
-import { existsSync } from 'fs'
+import { createHash } from 'crypto'
+import { createReadStream, existsSync } from 'fs'
 import { join } from 'path'
+
+// Playwright 1.64.1 win_amd64, Node 24.22.1. Also pinned in packaged_probe.py.
+const nodeDigest = 'd702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5'
+
+export async function configureWindowsNode(env: NodeJS.ProcessEnv, core: string): Promise<void> {
+  const driver = join(core, 'python', 'Lib', 'site-packages', 'playwright', 'driver')
+  const node = join(driver, 'node.exe')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(node, { highWaterMark: 4 * 1024 * 1024 })) hash.update(chunk)
+  if (hash.digest('hex') !== nodeDigest) throw new Error('Unexpected Node executable')
+
+  // Windows names are case-insensitive, but a spread copy of process.env is not.
+  const path = env.PATH ?? env.Path ?? ''
+  for (const key of Object.keys(env)) {
+    if (/^(path|playwright_nodejs_path|node_options|node_path)$/i.test(key)) delete env[key]
+  }
+  env.PATH = path ? driver + ';' + path : driver
+  env.PLAYWRIGHT_NODEJS_PATH = node
+}
 
 type Exists = (path: string) => boolean
 
