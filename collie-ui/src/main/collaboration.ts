@@ -21,6 +21,7 @@ import { collaborationIdentityBindToken } from './python'
 
 const RPC_COMMANDS = new Set([
   'bootstrap',
+  'create_link', 'preview_link', 'join_link', 'revoke_link',
   'create_organization',
   'invite_organization',
   'accept_organization_invite',

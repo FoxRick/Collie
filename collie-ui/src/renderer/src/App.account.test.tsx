@@ -114,6 +114,27 @@ async function publishAccess(allowed: boolean): Promise<void> {
 }
 
 describe('desktop account onboarding', () => {
+  it('routes a pending link to review only after the desktop sign-in gate opens', async () => {
+    sessionStorage.setItem('collie.ui-ux-preview', '1')
+    Element.prototype.scrollIntoView = vi.fn()
+    const previewInvite = vi.fn().mockResolvedValue({ joined: false, participants: 1, receipt: 'receipt', expires: '2030-01-01' })
+    const joinInvite = vi.fn()
+    Object.assign(window.account, {
+      pendingInvite: vi.fn().mockResolvedValue('ref'),
+      collaboration: {
+        bootstrap: async () => ({ account: { id: 'viewer' }, sessions: [] }),
+        listPrivateDrafts: async () => [], listLocalArchives: async () => [],
+        notifications: async () => ({ notifications: [], next_cursor: 0 }), previewInvite, joinInvite
+      }
+    })
+    await launch()
+    expect(previewInvite).not.toHaveBeenCalled()
+    await publishAccess(true)
+    expect(previewInvite).toHaveBeenCalledWith('ref')
+    expect(container.textContent).toContain('Conversation invitation')
+    expect(joinInvite).not.toHaveBeenCalled()
+  })
+
   it('blocks an upgraded guest even when the profile already has a model', async () => {
     localStorage.setItem('collie.guest-onboarding.v1', 'done')
     localStorage.setItem('collie.account-onboarding.v1', 'done')

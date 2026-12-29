@@ -11,8 +11,8 @@ const migrations = (await readdir(migrationsDir))
   .filter(name => /shared.*\.sql$/i.test(name))
   .sort();
 
-if (migrations.length !== 4) {
-  throw new Error(`Expected exactly four shared migrations, found ${migrations.length}: ${migrations.join(', ')}`);
+if (migrations.length !== 5) {
+  throw new Error(`Expected exactly five shared migrations, found ${migrations.length}: ${migrations.join(', ')}`);
 }
 
 const migrationSql = await Promise.all(migrations.map(name => readFile(resolve(migrationsDir, name), 'utf8')));

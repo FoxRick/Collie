@@ -1,3 +1,4 @@
+import { stageInvite, pendingInvite, dismissInvite, copyInvite, previewInvite, joinInvite, revokeInvite } from './invite-links'
 import { browserFileAction } from './browser-files'
 import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, powerMonitor, session } from 'electron'
 import { randomUUID } from 'crypto'
@@ -280,7 +281,18 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', showMainWindow)
+  let launchArgs = process.argv.slice(1)
+  const receiveInvite = (args: string[]): void => {
+    if (!app.isReady()) { launchArgs = args; return }
+    if (args.some(stageInvite)) mainWindow?.webContents.send('account:invite-changed')
+  }
+  app.on('open-url', (event, url) => { event.preventDefault(); receiveInvite([url]) })
+  app.on('second-instance', (_, args) => { receiveInvite(args); showMainWindow() })
+  void app.whenReady().then(() => {
+    if (app.isPackaged && process.platform === 'win32') app.setAsDefaultProtocolClient('collie')
+    receiveInvite(launchArgs)
+    launchArgs = []
+  })
 }
 
 function appIconPath(): string {
@@ -487,6 +499,9 @@ function checkDesktopAccess(renew = false): Promise<boolean> {
 }
 
 const SIGNED_OUT_CHANNELS = new Set([
+  'account:pending-invite',
+  'account:stage-invite',
+  'account:dismiss-invite',
   'account:desktop-access',
   'account:start-sign-in',
   'account:cancel-sign-in',
@@ -634,6 +649,21 @@ function registerIpc(): void {
   handle('account:sync-upload', () => uploadSnapshot())
   handle('account:sync-list', () => listSnapshots())
   handle('account:sync-restore', (deviceId: string) => restoreFromDevice(String(deviceId)))
+  handle('account:pending-invite', pendingInvite)
+  handle('account:stage-invite', (url: unknown) => {
+    if (!stageInvite(url)) throw new Error('Paste a Collie invitation link.')
+    mainWindow?.webContents.send('account:invite-changed')
+    return pendingInvite()
+  })
+  handle('account:dismiss-invite', (id: unknown) => {
+    dismissInvite(id)
+    mainWindow?.webContents.send('account:invite-changed')
+  })
+  handle('collaboration:copy-link', (id: unknown, revision: unknown, accepted: unknown) =>
+    copyInvite(textArg(id, 'session'), revision, accepted))
+  handle('collaboration:revoke-link', (id: unknown) => revokeInvite(textArg(id, 'session')))
+  handle('collaboration:preview-link', previewInvite)
+  handle('collaboration:join-link', joinInvite)
   handle('collaboration:bootstrap', () => bootstrapCollaboration())
   handle('collaboration:create-organization', (name: unknown) => collaborationBackend('create_organization', { name: textArg(name, 'organization name', 120) }))
   handle('collaboration:invite-organization', (organizationId: unknown, userId: unknown, displayName: unknown) => collaborationBackend('invite_organization', { org_id: textArg(organizationId, 'organization'), user_id: textArg(userId, 'account'), display_name: textArg(displayName, 'display name', 120), invite_id: randomUUID() }))

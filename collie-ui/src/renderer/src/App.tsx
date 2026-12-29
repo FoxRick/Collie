@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { usePendingInvite } from './lib/usePendingInvite'
 import { collieClient } from './lib/ipc'
 import { initI18n, useT } from './lib/i18n'
 import { initTheme } from './lib/theme'
@@ -23,6 +24,10 @@ export default function App(): React.JSX.Element {
 function SignedInApp(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>('loading')
   const [view, setView] = useState<AppView>('chat')
+  const invitation = usePendingInvite()
+  useEffect(() => {
+    if (invitation) setView('shared')
+  }, [invitation])
   const [replayingOnboarding, setReplayingOnboarding] = useState(false)
   const [autoOpenStarter, setAutoOpenStarter] = useState(false)
   const [offlineMessage, setOfflineMessage] = useState('')
