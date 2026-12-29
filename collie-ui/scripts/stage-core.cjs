@@ -381,6 +381,15 @@ const pythonHome = pythonHomeFromVenv()
 safeResetStage()
 stageSource()
 stagePython(pythonHome)
+if (process.platform === 'win32') {
+  // The launcher uses -I -B. Precompile only Collie's own sources with the
+  // staged interpreter, preserving .py files and excluding build-machine paths.
+  const cache = spawnSync(bundledPythonLauncher(), [
+    '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'checked-hash',
+    '-s', '.', 'collie_core'
+  ], { cwd: stageRoot, stdio: 'inherit', windowsHide: true })
+  if (cache.status !== 0) fail('Unable to precompile the Windows core.')
+}
 const mcpRuntimeRoot = stageMcpRuntime()
 verifyBundle()
 const mcpProbe = spawnSync(

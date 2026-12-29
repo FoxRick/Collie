@@ -10,6 +10,11 @@ and `collie-ui/src/main/python-environment.ts` and the launcher test together.
 Run `npm run smoke:packaged-core` in `collie-ui` against the unpacked build.
 Check both the packaged MCP probe and browser startup without a system Node.
 
+The Windows stage precompiles only Collie's Python sources using relative
+paths and checked-hash invalidation. The original sources stay in the bundle.
+The packaged smoke test checks each cache header against its source. The
+upstream wheel and its separate integrity check remain unchanged.
+
 Each alpha candidate must be built once from a clean, committed checkout into
 an empty version-and-commit-specific directory. `npm run dist` writes the
 validated candidate to `collie-ui/dist/release-<version>-<commit>/`. Never use
