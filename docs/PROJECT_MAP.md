@@ -148,7 +148,9 @@ shared and nonpersistent temporary chats are excluded. See
 
 `collie-core/collie_core/collaboration/` owns durable local shared-event storage
 and verified local archives. Electron main owns authenticated collaboration
-transport; the renderer receives product data without account tokens.
+transport. `collie-ui/src/main/invite-links.ts` handles the `collie://join/`
+protocol, encrypted pending invitations and account-bound consent. The
+renderer receives product data without account tokens.
 `supabase/migrations/` owns membership, canonical event order, requester device
 leases, quota reservations, and archive receipts. `supabase/functions/` owns
 Slack OAuth, signed event intake, and bounded workers. See
