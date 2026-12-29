@@ -44,7 +44,7 @@ try {
   const paths = prepareReleaseOutput(provenance)
   runNpm(['run', 'build'])
   runNpm(['run', 'stage:core'])
-  runNpm(['exec', '--', 'electron-builder', `--config.directories.output=${paths.staging}`])
+  runNpm(['exec', '--', 'electron-builder', '--publish', 'never', `--config.directories.output=${paths.staging}`])
   run(process.execPath, [join(__dirname, 'smoke-packaged-core.cjs')], {
     env: {
       ...process.env,

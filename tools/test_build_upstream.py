@@ -66,6 +66,9 @@ class UpstreamPackagingTests(unittest.TestCase):
         with (
             patch.object(candidate, "reviewed_wheel", return_value=(self.wheel, "1", "digest")),
             patch.object(candidate.sys, "prefix", str(self.site / "python")),
+            # The synthetic prefix has no CPython build metadata. Avoid
+            # initializing POSIX sysconfig through the empty search path.
+            patch.object(candidate.sysconfig, "get_path", return_value=str(self.site)),
             patch.object(candidate.sys, "path", []),
             self.assertRaisesRegex(RuntimeError, "shadows upstream"),
         ):

@@ -13,7 +13,7 @@ name: Release
 #    publisherName electron-updater verifies against from the signing cert) and
 #    activates when a code-signing certificate is injected via the
 #    WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD repo secrets (see the
-#    "Expose Windows code-signing certificate" step). Until those secrets are
+#    "Package installer (Windows)" step). Until those secrets are
 #    provisioned the NSIS installer ships unsigned and SmartScreen may warn.
 #    The certificate itself is an ops secret — it is never committed.
 #  - macOS: Developer ID codesign + notarization are SKIPPED for alpha — no
@@ -104,6 +104,7 @@ jobs:
       - name: UI typecheck + unit tests
         working-directory: collie-ui
         run: |
+          node scripts/release-check.cjs
           npm ci
           npm run typecheck
           npx vitest run
@@ -139,18 +140,6 @@ jobs:
       # GitHub Release creation. (GITHUB_TOKEN is present on Actions, so
       # electron-builder would otherwise publish from the build jobs.)
       CSC_IDENTITY_AUTO_DISCOVERY: "false" # macOS: unsigned alpha builds
-      # Windows Authenticode signing (issue #59): electron-builder signs the
-      # NSIS installer automatically when the certificate env vars are present.
-      # We promote the repo secrets into job-level env so that (a) a step can
-      # gate on them (GitHub Actions does not allow `secrets` in `if:`) and
-      # (b) electron-builder picks them up on the Windows leg. These are
-      # Windows-SPECIFIC vars: the macOS build reads CSC_LINK only and the
-      # Linux AppImage target uses no code-signing cert, so setting WIN_* here
-      # does NOT activate signing on the other matrix legs. If the secret is
-      # not provisioned the value is an empty string, which electron-builder
-      # treats as "no certificate" -> the artifact stays unsigned (alpha safe).
-      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
     defaults:
       run:
         working-directory: collie-ui
@@ -261,21 +250,30 @@ jobs:
           iconutil -c icns icon.iconset -o icon.icns
           rm -rf icon.iconset
 
-      - name: Expose Windows code-signing certificate (Authenticode)
-        # GitHub Actions does not allow `secrets` in `if:` conditions, so the
-        # WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD secrets are promoted to
-        # job-level env above and gated on here. Signing activates once the
-        # certificate secret is added to the repo (Settings -> Secrets and
-        # variables -> Actions); until then this step is skipped and the
-        # Windows installer ships unsigned — alpha updates keep working via
-        # HTTPS + SHA256 (electron-updater skips signature checks without a
-        # publisherName in app-update.yml).
-        if: runner.os == 'Windows' && env.WIN_CSC_LINK != ''
+      - name: Package installer (Windows)
+        if: runner.os == 'Windows'
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
-          echo "Windows code-signing certificate detected — Authenticode signing will activate for the NSIS installer."
+          npx electron-builder --win --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:WIN_CSC_LINK) {
+            $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+            $app = Get-AuthenticodeSignature -LiteralPath 'dist/win-unpacked/Collie.exe'
+            $installer = Get-AuthenticodeSignature -LiteralPath "dist/Collie-Setup-$version.exe"
+            if ($app.Status -ne 'Valid' -or $installer.Status -ne 'Valid' -or
+                $app.SignerCertificate.Thumbprint -ne $installer.SignerCertificate.Thumbprint) {
+              throw 'Windows app and installer require valid signatures from the same publisher.'
+            }
+          }
 
-      - name: Package installer (${{ matrix.flags }})
+      - name: Package installer (macOS or Linux)
+        if: runner.os != 'Windows'
         run: npx electron-builder ${{ matrix.flags }} --publish never
+
+      - name: Verify tagged artifacts and updater hashes
+        run: node scripts/release-check.cjs --artifacts
 
       - name: Smoke test the packaged core
         # Boots the staged python from the unpacked app resources, asserts
@@ -294,6 +292,24 @@ jobs:
         working-directory: .
         run: collie-core/.venv/Scripts/python.exe -I -B tools/audit_nanobot_cutover.py --resources collie-ui/dist/win-unpacked/resources --draft-package
 
+      # Preserve the blocking audit command above verbatim for the workflow
+      # guard. Capture a second report before removing the unpacked resources.
+      - name: Record packaged core digest and source parity
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: |
+          collie-core/.venv/Scripts/python.exe -I -B tools/audit_nanobot_cutover.py --resources collie-ui/dist/win-unpacked/resources --draft-package > "$env:RUNNER_TEMP/cutover.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Retain Windows draft review evidence separately
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-cutover-review
+          path: ${{ runner.temp }}/cutover.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Finalize Windows release directory (provenance + SHA256SUMS)
         # The repo's artifact-provenance tooling is Windows-shaped (asserts
         # Collie-Setup-*.exe + alpha.yml). Run it on the Windows job only so
@@ -303,10 +319,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cp .electron-bundle/build-provenance.json dist/collie-build-provenance.json
+          cp dist/win-unpacked/resources/collie-build-provenance.json dist/collie-build-provenance.json
           rm -rf dist/win-unpacked
           rm -f dist/builder-effective-config.yaml dist/builder-debug.yml
           COLLIE_RELEASE_DIR=dist npm run artifact-provenance:write
+          COLLIE_RELEASE_DIR=dist npm run provenance:verify
+          ../collie-core/.venv/Scripts/python -I ../tools/validate_release_artifacts.py dist
           ls -la dist
 
       - name: Upload build artifacts
@@ -345,6 +363,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           path: artifacts
+          pattern: collie-*-latest
           merge-multiple: true
 
       - name: Generate combined SHA256SUMS.txt
@@ -353,7 +372,14 @@ jobs:
           # No per-platform manifest is uploaded, so every file here is a
           # release artifact; the manifest itself is excluded from its own
           # glob (shell expands * before the redirect writes the file).
+          version=$(node -p "require('../collie-ui/package.json').version")
+          for file in "Collie-Setup-$version.exe" "Collie-Setup-$version.exe.blockmap" \
+              "Collie-$version.AppImage" "Collie-$version-arm64.dmg" "Collie-$version-arm64.zip" \
+              alpha.yml alpha-linux.yml alpha-mac.yml collie-build-provenance.json collie-artifact-provenance.json; do
+            test -s "$file" || { echo "::error::Missing release artifact $file"; exit 1; }
+          done
           sha256sum * > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
           echo "--- SHA256SUMS.txt ---"
           cat SHA256SUMS.txt
 
@@ -361,6 +387,7 @@ jobs:
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228  # v3.0.2
         with:
           files: artifacts/*
+          fail_on_unmatched_files: true
           draft: true
           prerelease: true
           body: |

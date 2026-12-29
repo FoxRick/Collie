@@ -5,6 +5,7 @@ const net = require('net')
 const { resolve } = require('path')
 const { createInterface } = require('readline')
 const { findPortabilityLeaks } = require('./packaging-portability.cjs')
+const { readPackagedProvenance } = require('./build-provenance.cjs')
 
 const uiRoot = resolve(__dirname, '..')
 const repositoryRoot = resolve(uiRoot, '..')
@@ -77,6 +78,12 @@ function freshPort() {
 }
 
 function assertPortableResources() {
+  if (resources !== resolve(uiRoot, '.electron-bundle')) {
+    const { provenance } = readPackagedProvenance(resources)
+    if (process.env.GITHUB_SHA && provenance.gitSha !== process.env.GITHUB_SHA) {
+      throw new Error('Packaged core provenance differs from the workflow commit.')
+    }
+  }
   if (!existsSync(python)) {
     throw new Error(`Packaged Python runtime is missing: ${python}`)
   }
@@ -86,6 +93,12 @@ function assertPortableResources() {
       localNext ? ['--next'] : [])
   ], { stdio: 'inherit', windowsHide: true })
   if (result.status !== 0) throw new Error('Upstream provenance check failed.')
+  if (process.platform === 'win32') {
+    const native = spawnSync(python, ['-B', '-c',
+      'from collie_core.computer.package_check import validate_artifacts; validate_artifacts()'
+    ], { cwd: core, stdio: 'inherit', windowsHide: true })
+    if (native.status !== 0) throw new Error('Packaged computer runtime integrity check failed.')
+  }
   const leaks = findPortabilityLeaks(core, repositoryRoot)
   if (!leaks.length) return
   const summary = leaks

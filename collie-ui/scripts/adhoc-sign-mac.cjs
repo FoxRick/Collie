@@ -1,4 +1,4 @@
-const { execSync } = require('child_process')
+const { execFileSync } = require('child_process')
 const path = require('path')
 
 // macOS alpha builds have no Apple Developer certificate, but shipping the
@@ -22,7 +22,6 @@ exports.default = async function afterPack(context) {
     `${context.packager.appInfo.productFilename}.app`,
   )
   console.log(`Ad-hoc codesigning ${appBundle}`)
-  execSync(`codesign --force --deep --sign - "${appBundle}"`, {
-    stdio: 'inherit',
-  })
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', appBundle], { stdio: 'inherit' })
+  execFileSync('codesign', ['--verify', '--deep', '--strict', appBundle], { stdio: 'inherit' })
 }

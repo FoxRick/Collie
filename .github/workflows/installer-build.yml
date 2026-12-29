@@ -8,6 +8,7 @@ on:
       - collie-ui/scripts/stage-core.cjs
       - collie-ui/scripts/smoke-packaged-core.cjs
       - collie-ui/scripts/package.cjs
+      - collie-ui/scripts/release-check.cjs
       - collie-core/pyproject.toml
       - collie-core/hatch_build.py
       - tools/build_upstream*
