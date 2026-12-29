@@ -285,6 +285,15 @@ jobs:
         working-directory: collie-ui
         run: npm run smoke:packaged-core
 
+      - name: Rehearse upgrade from published alpha 7.8 with the packaged interpreter
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: bash
+        run: |
+          git fetch --depth=1 origin refs/tags/v0.1.0-alpha.7.8:refs/tags/v0.1.0-alpha.7.8
+          test "$(git rev-parse 'v0.1.0-alpha.7.8^{commit}')" = f4e553e238fbc3a5bb7c0815ee246296b91d0175
+          collie-ui/dist/win-unpacked/resources/collie-core/python/python.exe -I -B tools/test_nanobot_release_upgrade.py
+
       # This workflow only creates a draft. Require package integrity now.
       # The separate promotion review must verify all reports for this digest.
       - name: Audit nanobot draft package

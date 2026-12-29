@@ -13,6 +13,7 @@ on:
       - collie-core/hatch_build.py
       - tools/build_upstream*
       - tools/smoke_desktop_turn.py
+      - tools/test_nanobot_release_upgrade.py
       - tools/nanobot-candidate.txt
       - collie-ui/scripts/electron-builder-before-pack.cjs
       - collie-ui/scripts/build-provenance.cjs
@@ -89,6 +90,13 @@ jobs:
       - name: Verify packaged engine and authenticated startup
         working-directory: collie-ui
         run: npm run smoke:packaged-core
+
+      - name: Rehearse upgrade from published alpha 7.8
+        shell: bash
+        run: |
+          git fetch --depth=1 origin refs/tags/v0.1.0-alpha.7.8:refs/tags/v0.1.0-alpha.7.8
+          test "$(git rev-parse 'v0.1.0-alpha.7.8^{commit}')" = f4e553e238fbc3a5bb7c0815ee246296b91d0175
+          collie-ui/dist/win-unpacked/resources/collie-core/python/python.exe -I -B tools/test_nanobot_release_upgrade.py
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

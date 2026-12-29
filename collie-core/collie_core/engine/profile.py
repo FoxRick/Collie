@@ -38,8 +38,15 @@ def _check(ok):
         raise ProfileRecoveryError(_RECOVERY)
 
 
-def _keys(db):
-    ids = {row["id"] for row in db.list_conversations(include_archived=True)}
+def _keys(connection):
+    ids = {row[0] for row in connection.execute("SELECT id FROM conversations")}
+    settings = {
+        key: json.loads(value)
+        for key, value in connection.execute(
+            "SELECT key, value FROM settings WHERE key LIKE 'messengers.%'"
+        )
+        if key.endswith((".conversation_id", ".session_keys", ".session_key", ".last_chat_id"))
+    }
     _check(
         all(
             isinstance(cid, str)
@@ -49,7 +56,7 @@ def _keys(db):
         )
     )
     _check(
-        db._conn.execute(
+        connection.execute(
             "SELECT 1 FROM turn_events WHERE session_key LIKE 'ghost:%' "
             "OR session_key LIKE 'shared-private:%' LIMIT 1"
         ).fetchone()
@@ -58,13 +65,13 @@ def _keys(db):
     keys = {f"collie:{cid}" for cid in ids}
     for channel in ("telegram", "discord", "whatsapp", "slack"):
         prefix = f"messengers.{channel}."
-        if db.get_setting(prefix + "conversation_id") not in ids:
+        if settings.get(prefix + "conversation_id") not in ids:
             continue
-        stored = db.get_setting(prefix + "session_keys", [])
-        latest = db.get_setting(prefix + "session_key")
+        stored = settings.get(prefix + "session_keys", [])
+        latest = settings.get(prefix + "session_key")
         _check(isinstance(stored, list))
         mapped = [*stored, *([latest] if latest else [])]
-        if not mapped and (chat := db.get_setting(prefix + "last_chat_id")):
+        if not mapped and (chat := settings.get(prefix + "last_chat_id")):
             mapped.append(f"{channel}:{chat}")
         for key in mapped:
             _check(isinstance(key, str) and key.startswith(channel + ":") and key.split(":", 1)[1])
@@ -92,20 +99,72 @@ def _timeline_digest(connection):
     return digest.digest()
 
 
-def _backup_db(db, target):
-    with db._lock, closing(sqlite3.connect(target)) as backup:
-        _check(not db._conn.in_transaction)
-        db._conn.backup(backup)
+def _backup_db(connection, target):
+    with closing(sqlite3.connect(target)) as backup:
+        _check(not connection.in_transaction)
+        connection.backup(backup)
         _check(backup.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
         with closing(sqlite3.connect(":memory:")) as restored:
             backup.backup(restored)
             _check(restored.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
             _check(restored.execute("PRAGMA foreign_key_check").fetchone() is None)
-            _check(_timeline_digest(restored) == _timeline_digest(db._conn))
-            _check(
-                set(restored.execute("SELECT id FROM conversations"))
-                == {(row["id"],) for row in db.list_conversations(include_archived=True)}
-            )
+            _check(_timeline_digest(restored) == _timeline_digest(connection))
+
+
+def _desktop_version(connection):
+    (row,) = connection.execute("SELECT version FROM schema_version")
+    _check(type(row[0]) is int and 1 <= row[0] <= 18)
+    return row[0]
+
+
+# These three migrations generate a UTC timestamp when old rows have none.
+# Replay the original statement's clock only for those fallback expressions.
+# Every other value, including non-null legacy timestamps, must still match.
+_CLOCK_ROWS = {
+    7: "SELECT updated_at FROM connector_connections "
+    "WHERE driver='legacy_service' AND connected_at IS NULL LIMIT 1",
+    9: "SELECT s.updated_at FROM run_task_state_revisions s JOIN runs r ON r.id=s.run_id "
+    "WHERE COALESCE(r.heartbeat_at, r.started_at, r.created_at) IS NULL LIMIT 1",
+    16: "SELECT d.created_at FROM connector_definitions d "
+    "JOIN connector_connections c ON d.id='def_' || c.id "
+    "WHERE c.connected_at IS NULL AND c.updated_at IS NULL LIMIT 1",
+}
+
+
+def _replay_desktop(saved, restored, current=None):
+    """Upgrade a verified in-memory copy, including on a mid-upgrade restart."""
+    from collie_core.db import _MIGRATIONS
+
+    start = _desktop_version(saved)
+    target = len(_MIGRATIONS) if current is None else _desktop_version(current)
+    _check(start <= target <= len(_MIGRATIONS) == 18)
+    saved.backup(restored)
+    restored.execute("PRAGMA foreign_keys=ON")
+    _check(restored.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+    _check(_timeline_digest(restored) == _timeline_digest(saved))
+    for version in range(start + 1, target + 1):
+        if current is not None and version in _CLOCK_ROWS:
+            row = current.execute(_CLOCK_ROWS[version]).fetchone()
+            if row is not None:
+                stamp = row[0]
+                _check(
+                    isinstance(stamp, str)
+                    and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", stamp)
+                )
+                restored.create_function("current_timestamp", 0, lambda value=stamp: value)
+        restored.executescript(
+            f"BEGIN IMMEDIATE;\n{_MIGRATIONS[version - 1]}\n"
+            "DELETE FROM schema_version;\n"
+            f"INSERT INTO schema_version (version) VALUES ({version});\nCOMMIT;"
+        )
+    _check(_desktop_version(restored) == target)
+    _check(restored.execute("PRAGMA foreign_key_check").fetchone() is None)
+
+
+def _verify_timeline(saved, current):
+    with closing(sqlite3.connect(":memory:")) as restored:
+        _replay_desktop(saved, restored, current)
+        _check(_timeline_digest(restored) == _timeline_digest(current))
 
 
 def _remove_tree(path):
@@ -338,6 +397,105 @@ def _digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def _new_generation(root, workspace, files, account):
+    # Refuse an earlier unmanaged candidate store instead of shadowing its chats.
+    previous = workspace.parent / "sessions"
+    if previous.exists() or previous.is_symlink():
+        migration._check_path(previous, directory=True)
+        _check(not any(previous.iterdir()))
+    generation = secrets.token_hex(16)
+    folder = root / generation
+    folder.mkdir(mode=0o700)
+    migration._write(folder / "owner", account)
+    migration._write(folder / "legacy", _fingerprint(files))
+    migration._sync(folder)
+    migration._publish(root, generation, "preparing")
+
+    return generation
+
+
+def _snapshot_generation(root, generation, path, connection, files):
+    folder = root / generation
+    backup = folder / "backup"
+    _remove_tree(backup)
+    size = path.stat().st_size + sum(map(len, files.values()))
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists():
+        size += wal.stat().st_size
+    _check(shutil.disk_usage(root).free > 5 * size + 2**20)
+    backup.mkdir(mode=0o700)
+    saved = backup / "sessions"
+    saved.mkdir(mode=0o700)
+    for name, data in files.items():
+        migration._write(saved / name, data)
+    _backup_db(connection, backup / "collie.db")
+    migration._sync(saved)
+    migration._sync(backup)
+    migration._sync(folder)
+    migration._publish(root, generation, "backed_up")
+
+
+def _check_legacy_account(home, source):
+    """Reject contradictory alpha.7.8 identity evidence before claiming a profile.
+
+    Personal chats had no account column. The verified desktop login supplies
+    identity. Connector account IDs and message authors are unrelated to it.
+    """
+    account = os.environ.get("COLLIE_ACCOUNT_ID", "").strip()
+    _check(account)
+    for (raw,) in source.execute(
+        "SELECT shared_delivery FROM automations WHERE shared_delivery IS NOT NULL"
+    ):
+        delivery = json.loads(raw, object_pairs_hook=migration._unique_fields)
+        _check(isinstance(delivery, dict) and delivery.get("creator_account_id") == account)
+
+    # Shared stores can have several local accounts. Their partitions are
+    # evidence of past access, never a way to select or authenticate a user.
+    path = home / "collaboration.db"
+    if path.exists():
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as shared:
+            rows = shared.execute(
+                """SELECT account_id FROM shared_events
+                   UNION SELECT account_id FROM shared_outbox
+                   UNION SELECT account_id FROM shared_cursors
+                   UNION SELECT account_id FROM shared_session_cache"""
+            )
+            known = {row[0] for row in rows}
+            _check(not known or account in known)
+
+
+def _before_desktop_migration(home, root):
+    """Freeze the original desktop database before CollieDB can migrate it."""
+    path = home / "collie.db"
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+        version = _desktop_version(source)
+        if version == 18:
+            return
+        workspace = home / "workspace"
+        # turn_events and shared_delivery first exist in v11 and v17.
+        # Check the upgraded copy so missing historical fields are handled by
+        # the canonical DDL, never by suppressing errors on the live database.
+        with closing(sqlite3.connect(":memory:")) as preview:
+            _replay_desktop(source, preview)
+            _check_legacy_account(home, preview)
+            files, _ = _legacy(workspace, _keys(preview))
+        if (root / "journal.json").exists():
+            generation, phase = migration._read_journal(root)
+            _check(phase in {"preparing", "backed_up", "converted", "verified", "active"})
+            _check(_read(root / generation / "legacy") == _fingerprint(files))
+            if phase != "preparing":
+                saved = root / generation / "backup/collie.db"
+                migration._check_path(saved)
+                with closing(sqlite3.connect(saved.as_uri() + "?mode=ro", uri=True)) as previous:
+                    _verify_timeline(previous, source)
+                return
+        else:
+            generation = _new_generation(root, workspace, files, _account())
+        _snapshot_generation(root, generation, path, source, files)
+
+
 def _select(db, workspace, root, lock, action):
     _check(action in {"start", "verify", "rollback"})
     account = _account()
@@ -346,7 +504,7 @@ def _select(db, workspace, root, lock, action):
         _check(_read(root / generation / "owner") == account)
         if phase == "dirty":
             ProfileOwner(lock, root / generation, workspace, phase).recover(db)
-    keys = _keys(db)
+    keys = _keys(db._conn)
     files, records = _legacy(workspace, keys)
     state = workspace / ".nanobot"
     if state.exists() or state.is_symlink():
@@ -363,18 +521,7 @@ def _select(db, workspace, root, lock, action):
                 and os.environ.get("COLLIE_HOME")
                 and Path(os.environ["COLLIE_HOME"]).resolve() == workspace.parent
             )
-        # Refuse an earlier unmanaged candidate store instead of shadowing its chats.
-        previous = workspace.parent / "sessions"
-        if previous.exists() or previous.is_symlink():
-            migration._check_path(previous, directory=True)
-            _check(not any(previous.iterdir()))
-        generation = secrets.token_hex(16)
-        folder = root / generation
-        folder.mkdir(mode=0o700)
-        migration._write(folder / "owner", account)
-        migration._write(folder / "legacy", _fingerprint(files))
-        migration._sync(folder)
-        migration._publish(root, generation, "preparing")
+        _new_generation(root, workspace, files, account)
 
     generation, phase = migration._read_journal(root)
     folder = root / generation
@@ -399,22 +546,7 @@ def _select(db, workspace, root, lock, action):
         return ProfileOwner(lock, folder, workspace, phase)
 
     if phase == "preparing":
-        _remove_tree(backup)
-        size = db.path.stat().st_size + sum(map(len, files.values()))
-        wal = db.path.with_name(db.path.name + "-wal")
-        if wal.exists():
-            size += wal.stat().st_size
-        _check(shutil.disk_usage(root).free > 5 * size + 2**20)
-        backup.mkdir(mode=0o700)
-        saved = backup / "sessions"
-        saved.mkdir(mode=0o700)
-        for name, data in files.items():
-            migration._write(saved / name, data)
-        _backup_db(db, backup / "collie.db")
-        migration._sync(saved)
-        migration._sync(backup)
-        migration._sync(folder)
-        migration._publish(root, generation, "backed_up")
+        _snapshot_generation(root, generation, db.path, db._conn, files)
         phase = "backed_up"
 
     migration._check_tree(backup)
@@ -425,11 +557,7 @@ def _select(db, workspace, root, lock, action):
     ) as saved_db:
         _check(saved_db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
         # An intact backup of a different timeline is not a valid rollback point.
-        _check(_timeline_digest(saved_db) == _timeline_digest(db._conn))
-        _check(
-            {row[0] for row in saved_db.execute("SELECT id FROM conversations")}
-            == {row["id"] for row in db.list_conversations(include_archived=True)}
-        )
+        _verify_timeline(saved_db, db._conn)
     if phase == "backed_up":
         _remove_tree(stage)
         migration._convert(stage, baseline, workspace=workspace)
@@ -437,11 +565,17 @@ def _select(db, workspace, root, lock, action):
         migration._publish(root, generation, "converted")
         phase = "converted"
     migration._verify(stage, baseline, workspace=workspace)
-    _check(_legacy(workspace, _keys(db))[0] == files)
+    _check(_legacy(workspace, _keys(db._conn))[0] == files)
     if phase == "converted":
         migration._publish(root, generation, "verified")
         phase = "verified"
     if action == "rollback":
+        with closing(
+            sqlite3.connect((backup / "collie.db").as_uri() + "?mode=ro", uri=True)
+        ) as previous:
+            if _desktop_version(previous) < _desktop_version(db._conn):
+                previous.backup(db._conn)
+                _check(_timeline_digest(previous) == _timeline_digest(db._conn))
         migration._publish(root, generation, "rolled_back")
         phase = "rolled_back"
     elif action == "start":
@@ -516,6 +650,7 @@ def lock_profile(home: Path, *, desktop=False):
             _check(not (home / "workspace/.nanobot/collie-generation").exists())
             if desktop and _account() == b"local":
                 _check(not (home / "collie.db").exists() and os.environ.get("COLLIE_HOME"))
+        _before_desktop_migration(home, root)
         return lock
     except Exception as error:
         if lock is not None:

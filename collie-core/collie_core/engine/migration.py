@@ -149,6 +149,72 @@ class Generation:
     database: Path
 
 
+def _close_interrupted_turn(key, metadata, messages, timestamp, redact):
+    """Materialize alpha.7.8's last checkpoint as history, never as work to resume."""
+    if "pending_user_turn" not in metadata and "runtime_checkpoint" not in metadata:
+        return
+    from nanobot.session.manager import Session
+    from nanobot.session.recovery import (
+        restore_pending_interruption,
+        restore_runtime_checkpoint,
+        runtime_checkpoint_is_well_formed,
+    )
+
+    if "pending_user_turn" in metadata:
+        _require(metadata["pending_user_turn"] is True and messages)
+    baseline = len(messages)
+    session = Session(key=key, metadata=metadata, messages=messages)
+    if "runtime_checkpoint" not in metadata:
+        _require(restore_pending_interruption(session))
+    else:
+        checkpoint = metadata["runtime_checkpoint"]
+        _require(
+            isinstance(checkpoint, dict)
+            and set(checkpoint)
+            == {
+                "phase",
+                "iteration",
+                "model",
+                "assistant_message",
+                "completed_tool_results",
+                "pending_tool_calls",
+            }
+        )
+        _require(type(checkpoint["iteration"]) is int and checkpoint["iteration"] >= 0)
+        _require(
+            isinstance(checkpoint["model"], str) and runtime_checkpoint_is_well_formed(checkpoint)
+        )
+        assistant = checkpoint["assistant_message"]
+        _require(
+            set(assistant)
+            <= {"role", "content", "tool_calls", "reasoning_content", "thinking_blocks"}
+        )
+        _require(isinstance(assistant["content"], str))
+        calls = assistant.get("tool_calls", [])
+        for call in calls:
+            _require(call["type"] == "function" and isinstance(call["function"]["arguments"], str))
+        if checkpoint["phase"] == "awaiting_tools":
+            _require(checkpoint["pending_tool_calls"] == calls)
+        if checkpoint["phase"] == "tools_completed":
+            for call, result in zip(calls, checkpoint["completed_tool_results"], strict=True):
+                _require(set(result) == {"role", "name", "tool_call_id", "content"})
+                _require(
+                    result["tool_call_id"] == call["id"]
+                    and result["name"] == call["function"]["name"]
+                )
+        _require(restore_runtime_checkpoint(session))
+    # Recovery assigns wall clock times. Reuse the source timestamp to make
+    # snapshot validation and a retry after a crash yield identical histories.
+    for row in messages[baseline:]:
+        row["timestamp"] = timestamp
+    # Only synthesized interruption notices may need computer-specific wording.
+    # The source was independently privacy checked before recovery.
+    safe = redact({"metadata": metadata, "messages": messages})
+    _require(safe["metadata"] == metadata and safe["messages"][:baseline] == messages[:baseline])
+    messages[baseline:] = safe["messages"][baseline:]
+    _require(not {"pending_user_turn", "runtime_checkpoint"} & metadata.keys())
+
+
 def _snapshot(source, expected, *, subset=False):
     _check_path(source, directory=True)
     # Use the desktop redactor even in the standalone, isolated migration process.
@@ -178,20 +244,11 @@ def _snapshot(source, expected, *, subset=False):
         cursor = header.get("last_consolidated", 0)
         metadata = header.get("metadata", {})
         _require(type(cursor) is int and 0 <= cursor <= count and isinstance(metadata, dict))
-        _require(
-            not (
-                {
-                    "runtime_checkpoint",
-                    "pending_tool_calls",
-                    "pending_user_followups",
-                    "pending_user_turn",
-                }
-                & metadata.keys()
-            )
-        )
+        _require(not {"pending_tool_calls", "pending_user_followups"} & metadata.keys())
         _require(all(m["role"] in {"user", "assistant", "tool", "system"} for m in messages))
         payload = {"metadata": metadata, "messages": messages}
         _require(redact(payload) == payload)
+        _close_interrupted_turn(key, metadata, messages, header["updated_at"], redact)
         records[key] = dict(
             key=key,
             **payload,

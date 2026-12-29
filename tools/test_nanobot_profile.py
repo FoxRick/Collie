@@ -172,6 +172,203 @@ class ProfileTests(unittest.TestCase):
             "new turn",
         )
 
+    def older_desktop(self, version):
+        from collie_core.db import _MIGRATIONS
+
+        self.db.close()
+        (self.home / "collie.db").unlink()
+        with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
+            db.executescript("CREATE TABLE schema_version(version INTEGER NOT NULL);")
+            for script in _MIGRATIONS[:version]:
+                db.executescript(script)
+            db.execute("INSERT INTO schema_version VALUES (?)", (version,))
+            db.execute("INSERT INTO conversations(id,title) VALUES ('old','original')")
+            if version < 7:
+                db.execute(
+                    "INSERT INTO services(id,name,auth_type,status) "
+                    "VALUES ('test','test','none','disconnected')"
+                )
+        self.legacy()
+
+    def test_all_desktop_schema_prefixes_replay_in_memory(self):
+        from collie_core.db import _MIGRATIONS
+        from collie_core.engine.profile import _replay_desktop, _timeline_digest
+
+        with closing(sqlite3.connect(":memory:")) as original:
+            original.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+            original.execute("INSERT INTO schema_version VALUES (0)")
+            for version, script in enumerate(_MIGRATIONS, 1):
+                original.executescript(script)
+                original.execute("UPDATE schema_version SET version=?", (version,))
+                original.commit()
+                with (
+                    self.subTest(version=version),
+                    closing(sqlite3.connect(":memory:")) as copy,
+                ):
+                    _replay_desktop(original, copy)
+                    self.assertEqual(
+                        _timeline_digest(copy), _timeline_digest(self.db._conn)
+                    )
+
+    def test_v11_private_turn_blocks_before_snapshot(self):
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(11)
+        with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
+            db.execute(
+                "INSERT INTO turn_events(id,session_key,turn_kind,status,started_at) "
+                "VALUES ('fixture','ghost:private','chat','ok','now')"
+            )
+        with self.assertRaises(ProfileRecoveryError):
+            lock_profile(self.home)
+        self.assertFalse((self.root / "journal.json").exists())
+
+    def test_early_schema_replay_preserves_original_and_recovers_partial_upgrade(self):
+        from collie_core.db import _MIGRATIONS
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(1)
+        lock_profile(self.home).release()
+        backup = next(self.root.glob("*/backup/collie.db"))
+        original = backup.read_bytes()
+        # Simulate a crash after v7, with a timestamp from an earlier process.
+        with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
+            db.create_function("current_timestamp", 0, lambda: "2020-01-02 03:04:05")
+            for script in _MIGRATIONS[1:7]:
+                db.executescript(script)
+            db.execute("UPDATE schema_version SET version=7")
+        self.upgrade_as("synthetic-one")
+        self.assertEqual(backup.read_bytes(), original)
+        with closing(sqlite3.connect(backup)) as saved:
+            self.assertEqual(
+                saved.execute("SELECT version FROM schema_version").fetchone(), (1,)
+            )
+        with closing(sqlite3.connect(self.home / "collie.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT version FROM schema_version").fetchone(), (18,)
+            )
+            self.assertEqual(
+                db.execute("SELECT title FROM conversations").fetchone(), ("original",)
+            )
+            self.assertEqual(
+                db.execute("SELECT updated_at FROM connector_connections").fetchone(),
+                ("2020-01-02 03:04:05",),
+            )
+
+    def test_v16_pre_activation_rollback_restores_original_schema(self):
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(16)
+        lock = lock_profile(self.home)
+        try:
+            with CollieDB(self.home / "collie.db") as db:
+                self.assertEqual(db.schema_version, 18)
+                prepare_profile(
+                    db, self.workspace, action="rollback", lock=lock
+                ).close()
+                self.assertEqual(db.schema_version, 16)
+                self.assertEqual(db.list_conversations()[0]["title"], "original")
+        finally:
+            lock.release()
+
+    def test_v10_preflight_rejects_newer_or_inconsistent_schema(self):
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(10)
+        for version in (19, 0, 9):
+            with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
+                db.execute("UPDATE schema_version SET version=?", (version,))
+            with self.assertRaises(ProfileRecoveryError):
+                lock_profile(self.home)
+            self.assertFalse((self.root / "journal.json").exists())
+
+    def test_v16_interrupted_upgrade_rejects_changed_timeline(self):
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(16)
+        lock_profile(self.home).release()
+        with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
+            db.execute("UPDATE conversations SET title='changed'")
+        with self.assertRaises(ProfileRecoveryError):
+            lock_profile(self.home)
+        with closing(
+            sqlite3.connect(next(self.root.glob("*/backup/collie.db")))
+        ) as saved:
+            self.assertEqual(
+                saved.execute("SELECT title FROM conversations").fetchone(),
+                ("original",),
+            )
+
+    def alpha78(self, creator=None):
+        self.db.create_conversation(conv_id="old")
+        self.legacy()
+        with self.db._conn as connection:
+            connection.execute("DROP TABLE usage_hourly")
+            connection.execute("UPDATE schema_version SET version=17")
+            if creator:
+                connection.execute(
+                    "INSERT INTO automations(id, shared_delivery) VALUES (?, ?)",
+                    ("routine", json.dumps({"creator_account_id": creator})),
+                )
+        self.db.close()
+
+    def upgrade_as(self, account):
+        from collie_core.engine.profile import lock_profile
+
+        with patch.dict(os.environ, COLLIE_ACCOUNT_ID=account):
+            lock = lock_profile(self.home)
+            try:
+                with (
+                    CollieDB(self.home / "collie.db") as db,
+                    closing(prepare_profile(db, self.workspace, lock=lock)) as owner,
+                ):
+                    session = self.manager(owner).get_existing("collie:old")
+                    self.assertEqual(session.messages[0]["content"], "PRIVATE_FIXTURE")
+            finally:
+                lock.release()
+
+    def test_alpha78_creator_before_first_claim_and_after_signout(self):
+        self.alpha78("synthetic-one")
+        for account in ("", "synthetic-two"):
+            with self.assertRaises(ProfileRecoveryError):
+                self.upgrade_as(account)
+            self.assertFalse((self.root / "journal.json").exists())
+            with closing(sqlite3.connect(self.home / "collie.db")) as db:
+                self.assertEqual(
+                    db.execute("SELECT version FROM schema_version").fetchone(), (17,)
+                )
+        self.upgrade_as("synthetic-one")
+        for account in ("", "synthetic-two"):
+            with self.assertRaises(ProfileRecoveryError):
+                self.upgrade_as(account)
+        self.upgrade_as("synthetic-one")
+
+    def test_alpha78_sharing_partitions_reject_unseen_account(self):
+        from collie_core.collaboration.store import CollaborationStore
+
+        self.alpha78()
+        with (
+            closing(CollaborationStore(self.home / "collaboration.db")) as store,
+            store._connection as db,
+        ):
+            db.executemany(
+                "INSERT INTO shared_cursors(account_id, session_id, updated_at) VALUES (?, ?, ?)",
+                [("synthetic-one", "first", "now"), ("synthetic-two", "second", "now")],
+            )
+        with self.assertRaises(ProfileRecoveryError):
+            self.upgrade_as("unseen")
+        self.assertFalse((self.root / "journal.json").exists())
+        self.upgrade_as("synthetic-one")
+
+    def test_alpha78_no_sharing_requires_login_and_binds_on_upgrade(self):
+        self.alpha78()
+        with self.assertRaises(ProfileRecoveryError):
+            self.upgrade_as("")
+        self.upgrade_as("synthetic-one")
+        with self.assertRaises(ProfileRecoveryError):
+            self.upgrade_as("synthetic-two")
+        self.upgrade_as("synthetic-one")
+
     def test_account_switch_and_orphans(self):
         self.legacy()
         with self.assertRaises(ProfileRecoveryError):

@@ -215,6 +215,99 @@ class MigrationTests(unittest.TestCase):
             self.invoke()
         self.assertLessEqual(set(contents(self.root)), {".lock"})
 
+    def checkpoint(self, phase, *, tool="lookup", duplicate=False):
+        path = fixture(self.source, "collie:犬", legacy=True)
+        rows = [
+            json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        rows = rows[:4]
+        assistant = {"role": "assistant", "content": "stored final answer"}
+        call = {
+            "id": "call",
+            "type": "function",
+            "function": {
+                "name": tool,
+                "arguments": '{"operation":"status"}' if tool == "computer" else "{}",
+            },
+        }
+        if phase != "final_response":
+            assistant.update(content="", tool_calls=[call])
+        if duplicate:
+            rows.append(dict(assistant, timestamp="2026-02-01T01:23:45"))
+        checkpoint = {
+            "phase": phase,
+            "model": "fixture",
+            "iteration": 0,
+            "assistant_message": assistant,
+            "completed_tool_results": [],
+            "pending_tool_calls": [call] if phase == "awaiting_tools" else [],
+        }
+        rows[0]["metadata"].update(
+            pending_user_turn=True, runtime_checkpoint=checkpoint
+        )
+        path.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        return path
+
+    def test_recovery_final_overlap_is_materialized_exactly_once(self):
+        self.checkpoint("final_response", duplicate=True)
+        result = self.invoke()
+        self.assertEqual(result, self.invoke())
+        manager, _ = api["_store"](result.workspace.parent)
+        session = manager.get_existing("collie:犬")
+        self.assertEqual(len(session.messages), 4)
+        self.assertEqual(session.messages[-1]["content"], "stored final answer")
+        self.assertEqual(session.last_consolidated, 2)
+        self.assertNotIn("pending_user_turn", session.metadata)
+        self.assertNotIn("runtime_checkpoint", session.metadata)
+
+    def test_computer_interruption_never_live(self):
+        self.checkpoint("awaiting_tools", tool="computer")
+        result = self.invoke()
+        manager, _ = api["_store"](result.workspace.parent)
+        session = manager.get_existing("collie:犬")
+        self.assertNotIn("runtime_checkpoint", session.metadata)
+        self.assertNotIn("pending_user_turn", session.metadata)
+        self.assertTrue(session.messages[-1]["_recovery_interrupted"])
+        self.assertEqual(session.messages[-1]["tool_call_id"], "call")
+        self.assertIn("Check its effects", session.messages[-1]["content"])
+
+    def test_bad_checkpoint_or_unredacted_computer_fails_before_backup(self):
+        for variant in (
+            "different_id",
+            "different_tool",
+            "raw",
+            "unknown",
+            "bad_pending",
+        ):
+            with self.subTest(variant=variant):
+                path = self.checkpoint("awaiting_tools", tool="computer")
+                rows = [
+                    json.loads(line)
+                    for line in path.read_text(encoding="utf-8").splitlines()
+                ]
+                metadata = rows[0]["metadata"]
+                checkpoint = metadata["runtime_checkpoint"]
+                pending = checkpoint["pending_tool_calls"][0]
+                if variant == "different_id":
+                    pending["id"] = "other"
+                elif variant == "different_tool":
+                    pending["function"]["name"] = "other"
+                elif variant == "raw":
+                    pending["function"]["arguments"] = "PRIVATE_CANARY"
+                elif variant == "unknown":
+                    checkpoint["phase"] = "unknown"
+                else:
+                    metadata["pending_user_turn"] = "true"
+                path.write_text(
+                    "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+                )
+                with self.assertRaises(Error) as error:
+                    self.invoke()
+                self.assertNotIn("PRIVATE_CANARY", str(error.exception))
+                self.assertLessEqual(set(contents(self.root)), {".lock"})
+
     def test_pending_calls_and_provider_copies_fail_before_backup(self):
         call = {
             "id": "pending",
