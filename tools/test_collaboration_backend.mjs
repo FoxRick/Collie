@@ -567,6 +567,9 @@ async function testInviteLinks() {
   const info = await preview(token);
   assert.deepEqual(Object.keys(info).sort(), ['audience_policy_version','expires_at','membership_revision','participants','session_id']);
   await rejectsCode(command(ids.bob, 'read_events', { session_id }), 'FORBIDDEN');
+  const invite_id = crypto.randomUUID();
+  await command(ids.alice, 'invite_organization', { org_id, invite_id, user_id: ids.bob, display_name: 'Bob' });
+  const acceptOrg = actor => command(actor, 'accept_organization_invite', { invite_id });
   const join = extra => command(ids.bob, 'join_link', { token, ...consent, ...extra });
   await rejectsCode(join({ audience_consent: false }), 'AUDIENCE_CONSENT_REQUIRED');
   await rejectsCode(join({ membership_revision: 2 }), 'AUDIENCE_CONSENT_REQUIRED');
@@ -593,6 +596,15 @@ async function testInviteLinks() {
   assert.equal(status.recipients.find(r => r.user_id === ids.bob).received, false);
   assert.equal(await maintenanceCommand('claim_purge', {}), null);
   await command(ids.alice, 'revoke_member', { session_id, user_id: ids.bob });
+  await rejectsCode(acceptOrg(ids.mallory), 'NOT_FOUND');
+  assert.equal((await acceptOrg(ids.bob)).org_id, org_id);
+  await rejectsCode(acceptOrg(ids.bob), 'NOT_FOUND');
+  assert.equal((await command(ids.bob, 'directory', { org_id })).members.find(m => m.user_id === ids.bob).display_name, 'Bob');
+  const other = crypto.randomUUID();
+  await createSession(ids.alice, org_id, other);
+  const second = await command(ids.alice, 'create_link', { session_id: other, ...consent });
+  await command(ids.bob, 'join_link', { token: second.token, ...consent });
+  assert.equal((await command(ids.bob, 'directory', { org_id })).members.length, 2);
   await rejectsCode(join(), 'LINK_UNAVAILABLE');
   await rejectsCode(command(ids.bob, 'read_events', { session_id }), 'FORBIDDEN');
 }

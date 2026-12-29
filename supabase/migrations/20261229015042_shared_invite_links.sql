@@ -37,10 +37,32 @@ declare
   target uuid;
   participants integer;
   snapshot jsonb;
+  invitation public.collaboration_org_invites%rowtype;
   managing boolean := p_command in ('create_link','revoke_link');
 begin
   if actor is null then perform collaboration_private.fail('UNAUTHENTICATED'); end if;
   if p_command is null or jsonb_typeof(p_payload) is distinct from 'object' then perform collaboration_private.fail('INVALID_PAYLOAD'); end if;
+  -- A link creates a scoped membership. Only an explicit, matching organization
+  -- invitation can promote it, including when the two joins race.
+  if p_command='accept_organization_invite' then
+    select * into invitation from public.collaboration_org_invites
+      where invite_id=(p_payload->>'invite_id')::uuid and invited_user_id=actor
+        and status='pending' for update;
+    if not found then perform collaboration_private.fail('NOT_FOUND'); end if;
+    if not collaboration_private.rollout_enabled(actor,invitation.org_id)
+      then perform collaboration_private.fail('ROLLOUT_DISABLED'); end if;
+    select * into strict cfg from public.collaboration_config where singleton for share;
+    if not cfg.shared_text_enabled then perform collaboration_private.fail('FEATURE_DISABLED'); end if;
+    insert into public.collaboration_org_members as member(org_id,user_id,display_name,role)
+      values(invitation.org_id,actor,invitation.display_name,'member')
+      on conflict(org_id,user_id) do update set status='active',
+        display_name=excluded.display_name,revision=member.revision+1,joined_at=now()
+      where member.status='session_only';
+    if not found then perform collaboration_private.fail('FORBIDDEN'); end if;
+    update public.collaboration_org_invites set status='accepted',accepted_at=now()
+      where invite_id=invitation.invite_id;
+    return jsonb_build_object('ok',true,'org_id',invitation.org_id);
+  end if;
   if p_command='bootstrap' then
     snapshot := collaboration_private.command_with_rollout(actor,p_command,p_payload);
     return jsonb_set(snapshot,'{sessions}',coalesce((
