@@ -1,10 +1,16 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CollieMessage } from '../lib/ipc'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
+import type { CollieMessage, Conversation } from '../lib/ipc'
 import { useT } from '../lib/i18n'
 import MessageBubble from './MessageBubble'
 import { stableMarkdownStreamText, visibleStreamText } from '../lib/stream'
 
 interface Props {
+  revealId?: string
+  branch?: Conversation['branch']
+  branches?: Conversation[]
+  branchBlock?: string
+  firstOrdinal?: number
+  onBranch?: (message: CollieMessage) => void
   messages: CollieMessage[]
   streamText: string
   streaming?: boolean
@@ -15,7 +21,7 @@ interface Props {
 // Long conversations render in windows so the DOM stays light (Step 49).
 const WINDOW_SIZE = 100
 
-function MessageList({ messages, streamText, streaming = false, activityLabel, cardPreview }: Props): React.JSX.Element {
+function MessageList({ revealId, branch, branches, branchBlock, firstOrdinal, onBranch, messages, streamText, streaming = false, activityLabel, cardPreview }: Props): React.JSX.Element {
   const endRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const shouldFollowRef = useRef(true)
@@ -30,19 +36,22 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
     }
   }, [lastId, messages, streamText, streaming, cardPreview])
 
-  useEffect(() => {
-    const showSource = (event: Event): void => {
-      const id = (event as CustomEvent<string>).detail
-      const index = messages.findIndex((message) => message.id === id)
-      if (index < 0) return
-      shouldFollowRef.current = false
-      setFollowing(false)
-      setVisibleCount((count) => Math.max(count, messages.length - index))
-      window.setTimeout(() => document.getElementById(`source-${id}`)?.scrollIntoView({ block: 'center' }), 0)
+  const revealed = useRef('')
+  useLayoutEffect(() => {
+    if (!revealId || revealed.current === revealId) return
+    const index = messages.findIndex(message => message.id === revealId)
+    if (index < 0) return
+    shouldFollowRef.current = false
+    setFollowing(false)
+    if (messages.length - index > visibleCount) {
+      setVisibleCount(messages.length - index)
+      return
     }
-    window.addEventListener('collie-source-message', showSource)
-    return () => window.removeEventListener('collie-source-message', showSource)
-  }, [messages])
+    revealed.current = revealId
+    const element = document.getElementById(`source-${revealId}`)
+    element?.scrollIntoView({ block: 'center' })
+    element?.focus({ preventScroll: true })
+  }, [messages, revealId, visibleCount])
 
   const visibleStream = stableMarkdownStreamText(visibleStreamText(streamText))
   const hidden = Math.max(0, messages.length - visibleCount)
@@ -91,14 +100,47 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
           </button>
         )}
         {visible.map((msg) => (
-          <div key={msg.id} id={`source-${msg.id}`}><MessageBubble
+          <div key={msg.id} id={`source-${msg.id}`} tabIndex={-1}>
+          {firstOrdinal && firstOrdinal > 1 && msg.copied_ordinal === firstOrdinal && (
+            <p className="text-xs text-center">Using recent context from here</p>
+          )}
+          {msg.copied_ordinal ? (
+            <div className={`message-row message-row--${msg.role}`}>
+              <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div className="message-bubble max-w-[80%] whitespace-pre-wrap break-words px-4 py-3 text-[15px] leading-relaxed">{msg.content}</div>
+              </div>
+            </div>
+          ) : <MessageBubble
             role={msg.role}
             content={msg.content}
             cardType={msg.card_type}
             cardData={msg.card_data}
             attachments={msg.attachments}
             taskState={msg.task_state}
-          /></div>
+          />}
+          {(msg.branchable || branches?.some(c => c.branch?.anchor_id === msg.id)) && (
+            <details className="mt-1 ml-3 text-xs" style={{ color: 'var(--collie-text-muted)' }}>
+              <summary className="cursor-pointer w-fit rounded px-1 py-1" aria-label="More actions for this reply">More</summary>
+              <div className="flex flex-wrap items-center gap-3 p-2">
+                {msg.branchable && onBranch && <button type="button" disabled={!!branchBlock}
+                  className="rounded border px-3 py-1 disabled:opacity-60" onClick={() => onBranch(msg)}>
+                  Branch from here
+                </button>}
+                {branchBlock && msg.branchable && <span>{branchBlock}</span>}
+                {branches?.filter(c => c.branch?.anchor_id === msg.id).map(c =>
+                  <a className="underline" key={c.id} href={`#chat/${c.id}/`}>{c.title}</a>)}
+              </div>
+            </details>
+          )}
+          {branch && msg.copied_ordinal === branch.copied_count && (
+            <div className="my-4 border-t pt-3 text-center text-xs" style={{ borderColor: 'var(--collie-border)', color: 'var(--collie-text-muted)' }}>
+              {branch.parent_id
+                ? <a className="underline" href={`#chat/${branch.parent_id}/${branch.anchor_id}`}>View original reply · {branch.parent_title}</a>
+                : 'Original unavailable'}
+              {branch.omitted_count > 0 && <p className="mt-1">This copy leaves out {branch.omitted_count} {branch.omitted_count === 1 ? 'item' : 'items'}.</p>}
+            </div>
+          )}
+          </div>
         ))}
         {(visibleStream || cardPreview) && (
           <MessageBubble

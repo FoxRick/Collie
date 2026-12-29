@@ -11,8 +11,8 @@
 
 ## Source inventory
 
-- Core Python files: **605**
-- Core Python test files: **268**
+- Core Python files: **607**
+- Core Python test files: **269**
 - Desktop TypeScript/TSX files: **237**
 - Desktop test files: **91**
 - Active Markdown docs: **55**

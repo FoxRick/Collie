@@ -2,6 +2,7 @@ import { startTransition, useCallback, useEffect, useRef, useState } from 'react
 import {
   collieClient,
   type AttachmentDraft,
+  type BranchRequest,
   type ApprovalPreset,
   type ApprovalRequest,
   type CollieEvent,
@@ -61,6 +62,16 @@ interface Props {
 interface TaskTiming {
   startedAt: number
   completedMs?: number
+}
+
+const PENDING_BRANCH = 'collie.pendingBranch'
+function pendingBranch(): BranchRequest | null {
+  try {
+    const request = JSON.parse(localStorage.getItem(PENDING_BRANCH) || 'null')
+    return request?.request_id && request.source_conversation_id && request.through_message_id ? request : null
+  } catch {
+    return null
+  }
 }
 
 const FILE_ACCESS_STORAGE_KEY = 'collie.fileAccessScope'
@@ -193,6 +204,24 @@ export default function ChatScreen({
   const streamDisplayRef = useRef('')
   const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const loadTokenRef = useRef(0)
+  const [revealId, setRevealId] = useState('')
+  const [branchEnabled, setBranchEnabled] = useState(false)
+  const [pending, setPending] = useState(pendingBranch)
+  const [opening, setOpening] = useState<string | null>(null)
+  const [branchStatus, setBranchStatus] = useState('')
+  const [firstOrdinal, setFirstOrdinal] = useState<Record<string, number>>({})
+  const [candidate, setCandidate] = useState<CollieMessage | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const submitting = useRef(false)
+  const currentChat = conversations.find(c => c.id === activeId)
+  const canSwitch = useRef(false)
+  canSwitch.current = activeView === 'chat' && !temporaryOpen && !draftText && !draftAttachments.length
+  useEffect(() => {
+    if (candidate) dialog.current?.showModal()
+  }, [candidate])
+  useEffect(() => {
+    if (activeView !== 'chat' || temporaryOpen) ++loadTokenRef.current
+  }, [activeView, temporaryOpen])
   const taskSnapshotGenerationRef = useRef<Record<string, number>>({})
   activeIdRef.current = activeId
 
@@ -223,8 +252,10 @@ export default function ChatScreen({
 
   const refreshConversations = useCallback(async () => {
     try {
-      const { conversations } = await collieClient.listConversations()
+      const { conversations, branching_enabled } = await collieClient.listConversations()
+      setBranchEnabled(Boolean(branching_enabled))
       setConversations(conversations)
+      return conversations
     } catch {
       // core still starting; sidebar stays empty
     }
@@ -290,6 +321,10 @@ export default function ChatScreen({
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null) => {
     const token = ++loadTokenRef.current
     setActiveId(id)
+    setRevealId('')
+    setMessages([])
+    setCandidate(null)
+    setBranchStatus('')
     setSkillOffer(null)
     setStreamText('')
     setStreaming(false)
@@ -327,8 +362,13 @@ export default function ChatScreen({
           })
           .catch(() => undefined)
       }
+      return token === loadTokenRef.current
     } catch {
-      if (token === loadTokenRef.current) setMessages([])
+      if (token === loadTokenRef.current) {
+        setMessages([])
+        setErrorText("I couldn't load this chat. Please try opening it again.")
+      }
+      return false
     }
   }, [hydrateActiveTask, rememberProject, stopStreamReveal])
 
@@ -416,10 +456,16 @@ export default function ChatScreen({
   const appliedModeForRef = useRef<string | null>(null)
   useEffect(() => {
     if (activeId === appliedModeForRef.current) return
-    appliedModeForRef.current = activeId
     const conversation = conversations.find((item) => item.id === activeId)
+    if (activeId && !conversation) return
+    appliedModeForRef.current = activeId
+    if (conversation?.branch && activeId) {
+      setFileAccessScope({ mode: 'selected_folder' })
+      rememberProject('')
+      void collieClient.setFileAccessScope(activeId, { mode: 'selected_folder' }).catch(() => undefined)
+    }
     if (conversation?.execution_mode) setExecutionMode(conversation.execution_mode)
-  }, [activeId, conversations])
+  }, [activeId, conversations, rememberProject])
 
   useEffect(() => {
     const off = collieClient.on((event: CollieEvent) => {
@@ -491,6 +537,9 @@ export default function ChatScreen({
         case 'approval_resolved':
           setApprovals((current) => current.filter((item) => item.id !== event.approval.id))
           void window.collie?.petCommand('status:dismiss')
+          break
+        case 'branch_context':
+          setFirstOrdinal(prev => ({ ...prev, [event.conversation_id]: event.first_ordinal }))
           break
         case 'thinking': {
           const key = event.conversation_id || current
@@ -714,10 +763,18 @@ export default function ChatScreen({
       if (!match || !activeId) return
       event.preventDefault()
       event.stopImmediatePropagation()
+      if (!canSwitch.current) {
+        setErrorText('Send or clear your draft before opening another chat.')
+        return
+      }
+      const token = loadTokenRef.current
       void collieClient.readChatContext(activeId, match[1]).then(async () => {
-        await refreshConversations()
-        await openConversation(match[1])
-        if (match[2]) window.setTimeout(() => window.dispatchEvent(new CustomEvent('collie-source-message', { detail: match[2] })), 0)
+        const rows = await refreshConversations()
+        const target = rows?.find(c => c.id === match[1])
+        if (!target || token !== loadTokenRef.current || !canSwitch.current) return
+        await openConversation(match[1], target.project_path ?? null)
+        if (token + 1 !== loadTokenRef.current) return
+        setRevealId(match[2])
       }).catch(() => setErrorText('That chat is not available for cross-chat access.'))
     }
     document.addEventListener('click', openChatLink, true)
@@ -727,6 +784,48 @@ export default function ChatScreen({
   const activeTask = activeId ? tasksByConversation[activeId] : undefined
   const taskIsActive = activeTask ? !isTaskTerminal(activeTask) : false
   const isWorkActive = streaming || activeThinking !== null || activeAgents.length > 0 || taskIsActive
+  const branchBlock = draftText || draftAttachments.length
+    ? 'Send or clear your draft and files first.'
+    : isWorkActive || visibleApprovals.length
+      ? 'Wait for work and approvals to finish.'
+      : pending ? 'Finish the previous branch request first.' : ''
+
+  async function openBranch(id: string, token: number): Promise<void> {
+    setOpening(id)
+    const rows = await refreshConversations()
+    if (!rows?.some(c => c.id === id) || token !== loadTokenRef.current || !canSwitch.current) return
+    const loaded = await openConversation(id, null)
+    if (!loaded || loadTokenRef.current !== token + 1) return
+    setOpening(null)
+    setBranchStatus('Branch opened.')
+    requestAnimationFrame(() => {
+      if (loadTokenRef.current === token + 1) document.querySelector<HTMLTextAreaElement>('.conversation-panel textarea')?.focus()
+    })
+  }
+
+  async function createBranch(request: BranchRequest): Promise<void> {
+    if (submitting.current) return
+    submitting.current = true
+    const token = loadTokenRef.current
+    dialog.current?.close()
+    setCandidate(null)
+    setBranchStatus('Creating branch…')
+    try {
+      localStorage.setItem(PENDING_BRANCH, JSON.stringify(request))
+      setPending(request)
+      const { conversation } = await collieClient.branchConversation(request)
+      localStorage.removeItem(PENDING_BRANCH)
+      setPending(null)
+      setBranchStatus('')
+      await openBranch(conversation.id, token)
+    } catch (error) {
+      setBranchStatus(error instanceof Error ? error.message : "I couldn't confirm the copy.")
+      void refreshConversations()
+    } finally {
+      submitting.current = false
+    }
+  }
+
   // A committed answer may arrive before thinking and agent status settle.
   // Keep the offer pending until idle, but discard it if its context changes.
   const skillOfferRelevant = Boolean(
@@ -879,7 +978,7 @@ export default function ChatScreen({
 
   const changeFileAccessScope = useCallback((scope: FileAccessScope) => {
     setFileAccessScope(scope)
-    persistFileAccessScope(scope)
+    if (!currentChat?.branch) persistFileAccessScope(scope)
     // Apply the choice to the in-flight turn right away (the core keeps a
     // live per-conversation override that local file tools consult), not
     // only to the next message.
@@ -887,7 +986,7 @@ export default function ChatScreen({
     if (conversationId) {
       collieClient.setFileAccessScope(conversationId, scope).catch(() => undefined)
     }
-  }, [])
+  }, [currentChat])
 
   const changeComposerProject = useCallback((path: string) => {
     if (!path) {
@@ -970,8 +1069,12 @@ export default function ChatScreen({
     setTemporaryOpen(false)
     onNavigate('chat')
     const conversation = conversations.find((item) => item.id === id)
+    if ((currentChat?.branch || conversation?.branch) && (draftText || draftAttachments.length)) {
+      setErrorText('Send or clear your draft and files before switching chats.')
+      return
+    }
     void openConversation(id, conversation?.project_path ?? null)
-  }, [conversations, onNavigate, openConversation])
+  }, [conversations, currentChat, draftText, draftAttachments, onNavigate, openConversation])
 
   useEffect(() => {
     void window.collie?.setDesktopMenu?.({
@@ -1032,7 +1135,7 @@ export default function ChatScreen({
     async (id: string) => {
       const title =
         conversations.find((item) => item.id === id)?.title || 'this conversation'
-      if (!window.confirm(`Delete "${title}"? The conversation and its things are removed from Collie — the files stay on your computer.`)) return
+      if (!window.confirm(`Delete "${title}"? The conversation and its things are removed from Collie — the files stay on your computer. Independent branches keep their copied text.`)) return
       try {
         await collieClient.deleteConversation(id)
       } catch {
@@ -1179,7 +1282,38 @@ export default function ChatScreen({
         </header>
         <div className={`workspace-body flex min-h-0 flex-1 ${thingsOpen && things.length > 0 ? 'has-things' : ''}`}>
         <div className="conversation-panel">
-          <MessageList key={activeId} messages={messages} streamText={streamText} streaming={streaming} cardPreview={cardPreview} activityLabel={streaming ? (activeThinking?.phrase || "Collie is thinking…") : undefined} />
+          <MessageList key={activeId} messages={messages}
+            revealId={revealId}
+            branch={currentChat?.branch}
+            branches={conversations.filter(c => c.branch?.parent_id === activeId)}
+            branchBlock={branchBlock}
+            firstOrdinal={firstOrdinal[activeId || '']}
+            onBranch={branchEnabled ? setCandidate : undefined} streamText={streamText} streaming={streaming} cardPreview={cardPreview} activityLabel={streaming ? (activeThinking?.phrase || "Collie is thinking…") : undefined} />
+        {candidate && (
+          <dialog ref={dialog} aria-labelledby="branch-title" onCancel={() => setCandidate(null)}
+            className="m-auto max-w-md rounded-2xl border p-6 shadow-xl backdrop:bg-black/30"
+            style={{ background: 'var(--collie-surface, white)', color: 'var(--collie-text)', borderColor: 'var(--collie-border)' }}>
+            <h2 id="branch-title" className="text-lg font-semibold">Start a new chat from this reply?</h2>
+            <blockquote className="my-4 border-l-2 pl-3 text-sm break-words">{candidate.content.slice(0, 160)}{candidate.content.length > 160 && '…'}</blockquote>
+            <p className="text-sm">This saves a separate copy of the conversation text up to this reply. Files and interactive cards stay here. Deleting this chat later won't delete the copy. Actions already taken still count.</p>
+            <p className="mt-3 text-sm">Files, settings and personal memory can still reflect later changes. Making this chat private later won’t hide the copy.</p>
+            <div className="mt-5 flex justify-end gap-3">
+              <button type="button" className="rounded-lg px-3 py-2" onClick={() => { dialog.current?.close(); setCandidate(null) }}>Cancel</button>
+              <button type="button" className="rounded-lg border px-3 py-2 font-medium" disabled={!!branchBlock || !branchEnabled}
+                onClick={() => void createBranch({ source_conversation_id: candidate.conversation_id, through_message_id: candidate.id, request_id: crypto.randomUUID() })}>Create branch</button>
+            </div>
+          </dialog>
+        )}
+        {(branchStatus || opening || (branchEnabled && pending)) && (
+          <div role="status" className="mx-4 mb-2 flex flex-wrap items-center gap-3 text-sm">
+            {branchStatus}
+            {opening && <button className="underline" disabled={!canSwitch.current} onClick={() => void openBranch(opening, loadTokenRef.current)}>Open branch</button>}
+            {branchEnabled && pending && !submitting.current && <>
+              <button className="underline" disabled={!canSwitch.current} onClick={() => void createBranch(pending)}>Retry branch</button>
+              <button onClick={() => { localStorage.removeItem(PENDING_BRANCH); setPending(null); setBranchStatus('') }}>Dismiss</button>
+            </>}
+          </div>
+        )}
         {errorText && (
           <div className="mx-4 mb-2 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
             style={{ borderColor: 'var(--collie-snoot)' }}>

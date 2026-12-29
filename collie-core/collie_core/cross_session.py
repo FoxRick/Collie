@@ -89,7 +89,7 @@ class CrossSession:
                     self.require_personal(row["id"])
                 except ValueError:
                     continue
-                for m in self.db.get_messages(row["id"], limit=100):
+                for m in self.db.get_messages(row["id"], limit=100, include_copied=False):
                     if (
                         m["role"] in {"user", "assistant"}
                         and query.casefold() in m["content"].casefold()

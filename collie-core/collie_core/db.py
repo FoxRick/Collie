@@ -810,11 +810,10 @@ class CollieDB(
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
+                self._conn.commit()
             except BaseException:
                 self._conn.rollback()
                 raise
-            else:
-                self._conn.commit()
 
     def _rows(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         with self._lock:

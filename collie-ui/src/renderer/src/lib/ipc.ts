@@ -28,7 +28,15 @@ export type {
   ConnectorTransport
 } from '../../../shared/connectors'
 
+export interface BranchRequest {
+  source_conversation_id: string
+  through_message_id: string
+  request_id: string
+}
+
 export interface CollieMessage {
+  copied_ordinal?: number
+  branchable?: boolean
   id: string
   conversation_id: string
   role: 'user' | 'assistant'
@@ -66,6 +74,13 @@ export interface AttachmentDraft extends MessageAttachment {
 }
 
 export interface Conversation {
+  branch?: {
+    copied_count: number
+    omitted_count: number
+    parent_id?: string
+    anchor_id?: string
+    parent_title?: string
+  }
   id: string
   title: string
   created_at: string
@@ -491,6 +506,7 @@ export type CollieEvent =
   | { type: 'connection_opened' }
   | ({ type: 'thinking' } & ThinkingState)
   | { type: 'delta'; conversation_id: string; text: string }
+  | { type: 'branch_context'; conversation_id: string; first_ordinal: number }
   | { type: 'message'; conversation_id: string; message: CollieMessage }
   | { type: 'artifact'; conversation_id: string; artifact: Thing }
   | { type: 'card'; conversation_id: string; card_type: string; card_data: Record<string, unknown> }
@@ -785,7 +801,15 @@ export class CollieClient {
     return this.command('change_plan', { conversation_id: conversationId, run_id: runId })
   }
 
-  listConversations(): Promise<{ conversations: Conversation[] }> {
+  branchConversation(request: BranchRequest): Promise<{
+    conversation: Conversation
+    copied_count: number
+    omitted_count: number
+  }> {
+    return this.command('branch_conversation', { ...request })
+  }
+
+  listConversations(): Promise<{ conversations: Conversation[]; branching_enabled?: boolean }> {
     return this.command('list_conversations')
   }
 

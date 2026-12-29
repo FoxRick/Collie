@@ -135,6 +135,15 @@ the existing Supabase project and notifies the team through Resend; server
 credentials remain in Worker secrets. See [in-app feedback](product/feedback.md)
 for deployment ownership and the live verification gate.
 
+### Independent personal branches
+
+`collie_core/db_domains/conversations.py` owns schema 19 text copies,
+lineage, deletion and request tombstones. The desktop IPC command
+`branch_conversation` and the MessageList action require `COLLIE_BRANCHING=1`.
+`collie_core/branching.py` supplies quoted local evidence at engine prompt
+assembly. Keep it outside saved sessions, automatic recall and broad search.
+See [conversation branching](product/features/conversation-branching.md).
+
 ### Explicit personal chat context
 
 `collie_core/cross_session.py` owns bounded committed-message recall and durable

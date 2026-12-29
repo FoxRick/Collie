@@ -365,6 +365,7 @@ class AgentLoop:
 
         self.context = ContextBuilder(workspace, timezone=timezone, disabled_skills=disabled_skills)
         self.sessions = session_manager or SessionManager(workspace)
+        self.history_provider = None
         self.tools = ToolRegistry()
         self.runner = AgentRunner()
         self.subagents = SubagentManager(
@@ -835,6 +836,11 @@ class AgentLoop:
                 await t
         sub_cancelled = await self.subagents.cancel_by_session(key)
         return cancelled + sub_cancelled
+
+    def session_busy(self, key: str) -> bool:
+        return key in self._pending_queues or any(
+            not task.done() for task in self._active_tasks.get(key, ())
+        )
 
     async def cancel_session(self, key: str) -> int:
         """Public runtime control for deterministic /stop and /new commands."""
@@ -1735,6 +1741,9 @@ class AgentLoop:
             ctx.runtime,
         )
 
+        inherited = None
+        if self.history_provider and ctx.session_key.startswith("collie:"):
+            inherited = await self.history_provider(ctx, self.tools)
         ctx.request_context = self._request_context_for_turn(ctx)
         ctx.runtime_context_blocks = await self._resolve_runtime_context_for_turn(ctx)
         ctx.initial_messages = self._build_initial_messages(
@@ -1742,9 +1751,25 @@ class AgentLoop:
             ctx.session,
             ctx.history,
             ctx.pending_summary,
-            include_memory_recent_history=not ctx.ephemeral,
+            include_memory_recent_history=not ctx.ephemeral and not inherited,
             runtime_context_blocks=ctx.runtime_context_blocks,
         )
+        if inherited:
+            import json
+
+            from nanobot.utils.helpers import estimate_prompt_tokens
+
+            tools = (ctx.tools or self.tools).get_definitions()
+            used = await asyncio.to_thread(estimate_prompt_tokens, ctx.initial_messages, tools)
+            if not used:
+                # A cold offline tokenizer can be unavailable. Reserve conservatively.
+                used = len(json.dumps([ctx.initial_messages, tools], default=str).encode())
+            remaining = self._replay_token_budget(ctx.runtime) - used
+            evidence = await inherited(remaining)
+            # Insert after assembly to prevent adjacent user messages merging.
+            # Count this as history for continuation/save, never persist it.
+            ctx.initial_messages.insert(1, evidence)
+            ctx.history.insert(0, evidence)
         ctx.user_persisted_early = self._persist_user_message_early(
             ctx.msg,
             ctx.session,

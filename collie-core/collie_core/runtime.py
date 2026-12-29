@@ -238,6 +238,9 @@ class CollieRuntime:
 
         bind_cross_session(self.ipc.cross_session)
         self.ipc.approval_broker = self.approvals
+        self.ipc.session_busy = lambda cid: bool(
+            self.loop and self.loop.session_busy(desktop_session_key(cid))
+        )
         from collie_core.browser import BrowserService
         from collie_core.tools.browser import bind_browser_service
 
@@ -404,6 +407,9 @@ class CollieRuntime:
             runtime_events=loop.runtime_events,
         )
         registered = ToolLoader(collie_tools).load(ctx, loop.tools)
+        from collie_core.branching import history_provider
+
+        loop.history_provider = history_provider(self.db, self.ipc)
         loop.authorizer = self.approvals
         loop.subagents.authorizer = self.approvals
         logger.info("Registered Collie tools: {}", registered)

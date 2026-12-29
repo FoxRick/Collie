@@ -119,3 +119,41 @@ describe('MessageList streaming output', () => {
     act(() => root.unmount())
   })
 })
+
+describe('Independent conversation history', () => {
+  it('reveals older anchors, binds the saved ID and keeps copied content inert', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const onBranch = vi.fn()
+    const reply = {
+      role: 'assistant' as const, id: 'saved', conversation_id: 'child', created_at: '',
+      content: '![image](https://example.invalid/image) [file](file:///private)',
+      copied_ordinal: 1, branchable: true
+    }
+    const messages = [reply, ...Array.from({ length: 105 }, (_, i) => ({
+      role: 'user' as const, id: String(i), conversation_id: 'child', created_at: '', content: 'later'
+    }))]
+    const render = (revealId: string, busy: boolean): void => {
+      act(() => root.render(
+        <MessageList messages={messages} revealId={revealId} onBranch={onBranch}
+          streaming={busy} streamText={busy ? 'ongoing' : ''}
+          branchBlock={busy ? 'Wait for work' : ''}
+          branch={{ copied_count: 1, omitted_count: 1 }} />
+      ))
+    }
+    render('', true)
+    expect(host.querySelector('summary')).toBeNull()
+    render('saved', true)
+    expect(document.activeElement?.id).toBe('source-saved')
+    expect(host.querySelectorAll('summary')).toHaveLength(1)
+    expect(host.querySelector('details button:disabled')).toBeTruthy()
+    expect(host.querySelector('#source-saved img, #source-saved a')).toBeNull()
+    expect(host.textContent).toContain('Original unavailable')
+    render('saved', false)
+    act(() => host.querySelector<HTMLButtonElement>('details button')!.click())
+    expect(onBranch).toHaveBeenCalledWith(reply)
+    act(() => root.unmount())
+    host.remove()
+  })
+})

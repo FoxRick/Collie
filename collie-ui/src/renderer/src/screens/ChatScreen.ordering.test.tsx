@@ -26,6 +26,9 @@ const hooks = vi.hoisted(() => {
         if (listener === next) listener = undefined
       }
     }),
+    branchConversation: vi.fn(),
+    setFileAccessScope: vi.fn().mockResolvedValue({}),
+    listThings: vi.fn().mockResolvedValue({ things: [] }),
     listConversations: vi.fn(),
     getStatus: vi.fn(),
     listCommands: vi.fn(),
@@ -59,8 +62,8 @@ const hooks = vi.hoisted(() => {
 
 vi.mock('../lib/ipc', () => ({ collieClient: hooks.client }))
 vi.mock('../components/Sidebar', () => ({
-  default: ({ onTemporaryChat }: { onTemporaryChat: () => void }) => (
-    <button data-temporary onClick={onTemporaryChat} />
+  default: ({ onTemporaryChat, onSelect }: { onTemporaryChat: () => void; onSelect: (id: string) => void }) => (
+    <><button data-temporary onClick={onTemporaryChat} /><button data-other onClick={() => onSelect('other')} /></>
   )
 }))
 vi.mock('../components/TemporaryChat', () => ({
@@ -144,6 +147,30 @@ describe('ChatScreen paced assistant completion order', () => {
   afterEach(() => {
     act(() => root.unmount())
     vi.useRealTimers()
+  })
+
+  it('reconciles a lost branch response without overriding a newer navigation', async () => {
+    const request = { source_conversation_id: 'original', through_message_id: 'older', request_id: crypto.randomUUID() }
+    localStorage.setItem('collie.pendingBranch', JSON.stringify(request))
+    const branch = { id: 'copy', title: 'Branch of Trips', branch: { copied_count: 2, omitted_count: 0 } }
+    hooks.client.listConversations.mockResolvedValue({ conversations: [branch, { id: 'other' }], branching_enabled: true })
+    let finish!: (result: unknown) => void
+    hooks.client.branchConversation.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const click = (label: string): void => {
+      const button = Array.from(container.querySelectorAll('button')).find(item => item.textContent === label)
+      expect(button).toBeDefined()
+      button!.click()
+    }
+    await act(async () => root.render(<ChatScreen key="restart" activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />))
+    await act(async () => click('Retry branch'))
+    expect(hooks.client.branchConversation).toHaveBeenCalledWith(request)
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-other]')!.click())
+    await act(async () => finish({ conversation: branch }))
+    expect(localStorage.getItem('collie.pendingBranch')).toBeNull()
+    expect(hooks.client.getMessages).toHaveBeenLastCalledWith('other')
+    await act(async () => click('Open branch'))
+    expect(hooks.client.getMessages).toHaveBeenLastCalledWith('copy')
+    expect(hooks.client.setFileAccessScope).toHaveBeenCalledWith('copy', { mode: 'selected_folder' })
   })
 
   it('shows another chat approval only after opening its chat', async () => {

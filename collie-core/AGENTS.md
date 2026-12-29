@@ -168,3 +168,5 @@ execution for targets. Shared and temporary session data must stay excluded.
 Keep `get_usage_dashboard` aggregate-only. The local usage counters belong
 to ProvidersDomain and must remain separate from install reporting and cloud
 backup. See [usage scope](../docs/product/features/usage-dashboard.md).
+
+Keep copied branch text out of durable engine history. Only the desktop copy command is gated by `COLLIE_BRANCHING`. Maintain context and deletion support when creation is disabled. See [conversation branching](../docs/product/features/conversation-branching.md).
