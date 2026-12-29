@@ -355,7 +355,7 @@ export default function ProviderManager({
 
   return (
     <section className="settings-card provider-manager">
-      <ManagedInferenceCard onActivated={onRefresh} />
+      {!window.account?.authenticatedPilot && <ManagedInferenceCard onActivated={onRefresh} />}
       <div className="provider-heading">
         <div>
           <h3>Models & providers</h3>
@@ -457,13 +457,13 @@ export default function ProviderManager({
           {provider === 'anthropic' && (
             <p className="catalogue-hint">
               Claude API usage is billed separately.{' '}
-              <button
+              {!window.account?.authenticatedPilot && <button
                 type="button"
                 className="catalogue-check"
                 onClick={() => void window.collie.openExternal('https://platform.claude.com/settings/keys')}
               >
                 Get a Claude API key
-              </button>
+              </button>}
             </p>
           )}
           <input

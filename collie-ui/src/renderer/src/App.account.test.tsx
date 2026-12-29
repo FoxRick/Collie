@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollieEvent } from './lib/ipc'
+import { setEngine } from './lib/engine'
 import App from './App'
 
 const bridge = vi.hoisted(() => {
@@ -54,6 +55,8 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.clearAllMocks()
+  bridge.client.connect.mockImplementation(() => setEngine('legacy'))
+  bridge.client.disconnect.mockImplementation(() => setEngine('waiting'))
   bridge.client.getStatus.mockResolvedValue({ configured: false })
   bridge.desktopAccess.mockResolvedValue(false)
   bridge.secretCount.mockResolvedValue(0)
@@ -124,6 +127,22 @@ describe('desktop account onboarding', () => {
     expect(container.textContent).not.toContain('New conversation')
     expect(bridge.client.getStatus).not.toHaveBeenCalled()
     expect(bridge.client.connect).not.toHaveBeenCalled()
+  })
+
+  it('shows migration help immediately without exposing raw errors or offering setup', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
+    window.collie.coreState = vi.fn().mockResolvedValue({
+      state: 'failed', error: "I couldn't verify your chat history. private-detail"
+    })
+    await launch()
+    expect(bridge.client.getStatus).toHaveBeenCalledOnce()
+    expect(container.textContent).toContain('Do not downgrade')
+    expect(container.textContent).not.toContain('private-detail')
+    expect(container.textContent).not.toContain('Try again')
+    expect(container.textContent).not.toContain('Welcome to Collie')
+    await publishAccess(false)
+    expect(container.textContent).toContain('Sign in to Collie')
   })
 
   it('opens model setup after sign-in and restores the root gate when access ends', async () => {

@@ -6,15 +6,15 @@ import json
 import pytest
 import websockets
 from loguru import logger
+from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 
 from collie_core.db import CollieDB
 from collie_core.runtime import CollieRuntime
-from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 
 
 class ProbeProvider(LLMProvider):
     def __init__(self):
-        super().__init__()
+        super().__init__(provider_name="offline")
         self.calls = 0
         self.waiting = asyncio.Event()
 
@@ -81,7 +81,7 @@ async def test_temporary_runtime_persistence_and_cancel(tmp_path, monkeypatch):
             assert "".join(deltas) == "ghost-secret-7612 reply"
             with pytest.raises(ValueError, match="cannot be copied"):
                 runtime._session_manager.fork_session_before_user_index(key, "desktop:copy", 1)
-            assert runtime._session_manager.temporary[key].messages
+            assert runtime._session_manager.get_or_create(key).messages
             assert not runtime._session_manager.list_sessions()
             assert runtime._session_manager.read_session_file(key) is None
             assert db.list_conversations() == []
@@ -101,7 +101,6 @@ async def test_temporary_runtime_persistence_and_cancel(tmp_path, monkeypatch):
                 if event["type"] == "message" and event["message"]["role"] == "assistant":
                     break
             assert [m["role"] for m in db.get_messages(conv_id)] == ["user", "assistant"]
-            runtime._session_manager.flush_all()
             assert runtime._session_manager.list_sessions()
 
         # Flush enabled durable sinks before scanning SQLite, WAL, JSONL, memory,

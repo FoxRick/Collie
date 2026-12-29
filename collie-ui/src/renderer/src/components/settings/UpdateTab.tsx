@@ -1,3 +1,5 @@
+import { FAILED_UPDATE_COPY } from '../../../../shared/recovery'
+import EngineDiagnostics from './EngineDiagnostics'
 import { ui } from "../../lib/i18n"
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react'
@@ -9,9 +11,6 @@ const INITIAL_STATUS: RendererUpdateStatus = {
   currentVersion: '',
   failedUpdate: null
 }
-
-const FAILED_UPDATE_COPY =
-  "The last update didn't start properly. Your chats and settings are safe, but this version may be unstable."
 
 export default function UpdateTab(): React.JSX.Element {
   const [status, setStatus] = useState<RendererUpdateStatus>(INITIAL_STATUS)
@@ -108,19 +107,20 @@ export default function UpdateTab(): React.JSX.Element {
               disabled={busy}
               onClick={() => void dismiss()}
             >
-              Keep this version
+              Dismiss notice
             </button>
           </div>
         ) : (
-          <p>{statusCopy[status.phase]}</p>
+          <p>{status.preview ? 'Updates are disabled for this isolated preview.' : statusCopy[status.phase]}</p>
         )}
         <p className="mt-2 text-sm" style={{ color: 'var(--collie-text-muted)' }}>
           Installed version: {status.currentVersion || 'development build'}
         </p>
+        <EngineDiagnostics />
         {notice && <p className="inline-notice mt-3" role="alert">{notice}</p>}
       </div>
       <div className="flex flex-wrap gap-2">
-        {bridgeReady && (
+        {bridgeReady && !status.preview && (
           <>
             {(status.phase === 'idle' ||
               status.phase === 'current' ||
@@ -155,10 +155,10 @@ export default function UpdateTab(): React.JSX.Element {
           </>
         )}
       </div>
-      <p className="text-sm" style={{ color: 'var(--collie-text-muted)' }}>
+      {!status.preview && <p className="text-sm" style={{ color: 'var(--collie-text-muted)' }}>
         Downloads and restarts are always your choice. Collie will refuse to restart while chats,
         approvals, routines, or external actions are active.
-      </p>
+      </p>}
     </section>
   )
 }

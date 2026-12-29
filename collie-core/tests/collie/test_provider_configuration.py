@@ -273,7 +273,7 @@ async def test_probe_auth_failure_rolls_back_with_warm_error_copy(
         secret_name="old-provider",
     )
     collie_settings.set_api_key("old-provider", "old-secret")
-    runtime.loop = object()
+    runtime.loop = runtime._build_loop()
     old = runtime.db.get_provider("api-old-provider")
 
     async def models(request: web.Request) -> web.Response:
@@ -301,7 +301,9 @@ async def test_probe_auth_failure_rolls_back_with_warm_error_copy(
         result = await runtime._configure_provider_candidate(
             _candidate("probe-fail", key="sk-wrong", model="deepseek-v4-flash", api_base=api_base)
         )
+        assert runtime.loop.llm_runtime().model == "old-model"
     finally:
+        await runtime._shutdown_loop()
         await runner.cleanup()
 
     assert result["configured"] is False

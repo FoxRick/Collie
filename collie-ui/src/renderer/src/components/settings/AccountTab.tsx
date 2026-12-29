@@ -58,6 +58,7 @@ export default function AccountTab(): React.JSX.Element {
   useEffect(() => {
     if (typeof window.account?.getState !== 'function') return
     void window.account.getState().then(setState).catch(() => undefined)
+    if (window.account.authenticatedPilot) return
     void window.account.syncStatus().then(setSync).catch(() => undefined)
   }, [])
 
@@ -186,7 +187,9 @@ export default function AccountTab(): React.JSX.Element {
           )}
 
 
-          <div style={{ marginTop: 12 }}>
+          {window.account?.authenticatedPilot ? (
+            <p className="settings-lead">Cloud backup and sharing are disabled for this pilot.</p>
+          ) : <div style={{ marginTop: 12 }}>
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
@@ -201,7 +204,7 @@ export default function AccountTab(): React.JSX.Element {
               About Me, and personality — to your account. Chats, files, and
               keys are never uploaded, and you can turn this off anytime.
             </p>
-          </div>
+          </div>}
 
           {sync?.enabled && (
             <div style={{ marginTop: 10 }}>

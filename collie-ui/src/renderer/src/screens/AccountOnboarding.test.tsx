@@ -54,6 +54,30 @@ async function click(label: string): Promise<void> {
 }
 
 describe('required account onboarding', () => {
+  it('identifies the isolated preview without reading a session or offering production links', async () => {
+    vi.stubGlobal('account', { isolatedPreview: true, desktopAccess, startSignIn })
+    desktopAccess.mockResolvedValue(true)
+    await render()
+    expect(container.textContent).toContain('Collie Next Preview')
+    expect(container.textContent).not.toContain('Choose your model')
+    expect(container.querySelector('button, a')).toBeNull()
+    expect(desktopAccess).not.toHaveBeenCalled()
+    expect(startSignIn).not.toHaveBeenCalled()
+  })
+
+  it('still requires a verified desktop grant in the opt-in pilot', async () => {
+    vi.stubGlobal('account', { ...window.account, authenticatedPilot: true })
+    await render()
+    expect(container.textContent).toContain('Collie Next Pilot')
+    await click('Sign in or create an account')
+    expect(startSignIn).toHaveBeenCalledOnce()
+    expect(container.textContent).not.toContain('Choose your model')
+    act(() => notify(true))
+    expect(container.textContent).toContain('Choose your model')
+    act(() => notify(false))
+    expect(container.textContent).not.toContain('Choose your model')
+  })
+
   it('keeps the sign-in label readable against the shared amber palette', async () => {
     await render()
     const button = container.querySelector('button')!

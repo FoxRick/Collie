@@ -31,8 +31,7 @@ from typing import Any
 
 from loguru import logger
 
-from nanobot.agent.runner import AgentRunSpec
-from nanobot.agent.tools.registry import ToolRegistry
+from collie_core.engine.memory import review_turn
 
 __all__ = [
     "ALLOWED_ARTIFACT_TYPES",
@@ -284,25 +283,16 @@ async def propose(
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     gardener_key = session_key or f"gardener:{stamp}"
 
-    spec = AgentRunSpec(
-        initial_messages=[
-            {"role": "system", "content": _GARDENER_SYSTEM_PROMPT},
-            {"role": "user", "content": build_prompt(evidence, workspace)},
-        ],
-        tools=ToolRegistry(),  # no tools: bounded, read-only by construction
-        runtime=loop.llm_runtime(),
-        max_iterations=1,
-        max_tool_result_chars=4000,
-        hook=None,
-        session_key=gardener_key,
-        workspace=workspace,
-        execution_posture="read_only",
-    )
-
     try:
-        result = await loop.subagents.runner.run(spec)
+        result = await review_turn(
+            loop,
+            workspace,
+            gardener_key,
+            _GARDENER_SYSTEM_PROMPT,
+            build_prompt(evidence, workspace),
+        )
     except Exception:
-        logger.exception("Gardener proposal turn failed")
+        logger.warning("Gardener proposal turn failed")
         return [], [{"reason": "turn_error", "artifact_type": "", "artifact_key": ""}]
 
     if getattr(result, "stop_reason", None) != "completed":

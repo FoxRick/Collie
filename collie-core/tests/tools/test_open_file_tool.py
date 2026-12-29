@@ -8,28 +8,19 @@ from pathlib import Path
 import pytest
 
 import collie_core.tools.open_file as open_file_module
+from collie_core.engine.file_access import file_access_turn
+from collie_core.engine.tool_loader import _collie_classes
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import ExecutionContext, Risk
 from collie_core.tools.open_file import OpenFileTool
-from nanobot.agent.tools.loader import ToolLoader
-from nanobot.security.workspace_access import (
-    bind_workspace_scope,
-    build_workspace_scope,
-    reset_workspace_scope,
-)
 
 
 @pytest.fixture
 def scoped_tool(tmp_path: Path):
     root = tmp_path / "project"
     root.mkdir()
-    token = bind_workspace_scope(
-        build_workspace_scope(root, "restricted", source_channel="websocket")
-    )
-    try:
+    with file_access_turn("open", project_path=root):
         yield OpenFileTool(), root
-    finally:
-        reset_workspace_scope(token)
 
 
 @pytest.fixture
@@ -286,7 +277,4 @@ def test_description_claims_are_truthful() -> None:
 
 
 def test_open_file_tool_is_discoverable() -> None:
-    import collie_core.tools as collie_tools
-
-    names = {tool.__name__ for tool in ToolLoader(collie_tools).discover()}
-    assert "OpenFileTool" in names
+    assert OpenFileTool in _collie_classes()

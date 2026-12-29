@@ -1,3 +1,4 @@
+import { configurePreview, previewChannelAllowed, previewRequestAllowed } from './preview-profile'
 import { browserFileAction } from './browser-files'
 import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, powerMonitor, session } from 'electron'
 import { randomUUID } from 'crypto'
@@ -30,6 +31,7 @@ import {
 } from './secrets'
 import {
   coreSend,
+  currentEngine,
   commandWithCore,
   connectCoreBroker,
   onCoreEvent,
@@ -41,7 +43,7 @@ import { startKeychainServer, stopKeychainServer } from './keychain-server'
 import {
   getAccountState, signOut, startAccountSignIn, verifyStoredAccount, type VerifiedAccount
 } from './account-auth'
-import { canUseRuntime, requireRuntimeAccess, setRuntimeAccess } from './runtime-access'
+import { canUseRuntime, requireRuntimeAccess, runtimeAccountId, setRuntimeAccess } from './runtime-access'
 import { managedStatus } from './managed-inference'
 import {
   beginSlackSenderLink, bootstrapCollaboration, changeSharedMessage, clearCollaborationIdentity, collaborationBackend, exportSharedArchive, importSharedArchive,
@@ -84,6 +86,13 @@ import {
   previewConnectorImport,
   submitConnectorCredentials
 } from './connector-credentials'
+
+// Set both Chromium directories before requesting the single-instance lock,
+// opening a session or reading account state. An invalid preview fails closed.
+const preview = configurePreview(app, process.env, join(homedir(), '.collie'))
+const pilot = preview?.authenticatedPilot === true
+const offlinePreview = !!preview && !pilot
+const windowTitle = pilot ? 'Collie Next Pilot' : preview ? 'Collie Next Preview' : 'Collie'
 
 // A detached dev terminal can close stdout while Electron is still running.
 // Treat that transport failure as harmless instead of surfacing an app error dialog.
@@ -157,8 +166,6 @@ const packagedRendererPath = join(__dirname, '../renderer/index.html')
 const trustedRendererUrl = isDev && devRendererUrl
   ? new URL(devRendererUrl).href
   : pathToFileURL(packagedRendererPath).href
-const isolatedUserData = process.env.COLLIE_ELECTRON_USER_DATA?.trim()
-if (isolatedUserData) app.setPath('userData', isolatedUserData)
 
 // Durable record of "is an update pending / did the last one boot healthy".
 const bootRecordPath = join(app.getPath('userData'), 'update-boot-record.json')
@@ -182,6 +189,13 @@ function showMainWindow(): void {
 }
 
 function refreshTrayMenu(): void {
+  if (preview) {
+    tray?.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open ' + windowTitle, click: showMainWindow },
+      { label: 'Quit preview', click: () => app.quit() }
+    ]))
+    return
+  }
   tray?.setContextMenu(Menu.buildFromTemplate(desktopMenu(
     desktopMenuState,
     showMainWindow,
@@ -224,14 +238,14 @@ const rendererRecoverySupervisor = new RendererRecoverySupervisor({
 let updateCheckTimer: NodeJS.Timeout | null = null
 const activeWork = new ActiveWorkTracker()
 const updates = new UpdateController(
-  autoUpdater,
+  preview ? null : autoUpdater,
   app.getVersion(),
-  app.isPackaged,
+  app.isPackaged && !preview,
   activeWork,
   () => {
     quitting = true
   },
-  bootRecordPath
+  preview ? null : bootRecordPath
 )
 
 function sendPetCommand(command: string): boolean {
@@ -301,11 +315,12 @@ function createWindow(): void {
     minHeight: 520,
     show: true,
     center: true,
-    title: 'Collie',
+    title: windowTitle,
     icon: existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#FAFAFA',
     autoHideMenuBar: true,
     webPreferences: {
+      additionalArguments: offlinePreview ? ['--collie-isolated-preview'] : pilot ? ['--collie-authenticated-pilot'] : [],
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -315,6 +330,7 @@ function createWindow(): void {
     }
   })
 
+  if (preview) mainWindow.on('page-title-updated', (event) => event.preventDefault())
   mainWindow.webContents.on('did-start-loading', () => desktopActions.setReady(false))
   mainWindow.on('closed', () => {
     desktopActions.setReady(false)
@@ -351,6 +367,7 @@ function createWindow(): void {
     rendererRecoverySupervisor.renderProcessGone(details.reason)
   })
   mainWindow.on('focus', () => {
+    if (preview) return
     // Returning to the app is an acknowledgement that the user reviewed
     // the latest completion announcement.
     sendPetCommand('status:dismiss')
@@ -369,7 +386,7 @@ function createWindow(): void {
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Aligned with `collie:open-external`: https only, no credentials.
-    if (isSafeExternalUrl(url)) {
+    if (!preview && isSafeExternalUrl(url)) {
       shell.openExternal(url)
     }
     return { action: 'deny' }
@@ -390,7 +407,7 @@ function createTray(): void {
   } catch {
     return // tray is best-effort; some environments have none
   }
-  tray.setToolTip('Collie — your personal AI, with a dog')
+  tray.setToolTip(preview ? windowTitle : 'Collie — your personal AI, with a dog')
   refreshTrayMenu()
   if (process.platform !== 'darwin') tray.on('click', showMainWindow)
 }
@@ -420,7 +437,7 @@ function clearAccountTimers(): void {
 function lockDesktop(): void {
   runtimeGeneration += 1
   clearAccountTimers()
-  setRuntimeAccess(0)
+  setRuntimeAccess(null)
   publishDesktopAccess()
   desktopActions.reset()
   activeWork.update({ chats: 0, approvals: 0, routines: 0, externalActions: 0 })
@@ -438,10 +455,10 @@ function lockDesktop(): void {
 
 async function startDesktopRuntime(generation: number): Promise<void> {
   if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
-  await spawnCore(isDev)
+  await spawnCore(isDev, preview?.root ?? null)
   if (quitting || generation !== runtimeGeneration || !canUseRuntime()) return
   if (petEnabled()) spawnPet(isDev)
-  if (!bootEvaluated) {
+  if (!preview && !bootEvaluated) {
     const bootRecord = readUpdateBootRecord(bootRecordPath)
     const requireProbation = bootRecord?.pendingVersion === app.getVersion()
     const coreHealthy = (await waitForCoreSettle(requireProbation, generation)) === 'running'
@@ -452,12 +469,18 @@ async function startDesktopRuntime(generation: number): Promise<void> {
 }
 
 async function allowDesktop(account: VerifiedAccount): Promise<void> {
+  // A refreshed session for another owner must never inherit a live core.
+  if (expiryTimer && runtimeAccountId() !== account.id) lockDesktop()
   const generation = runtimeGeneration
   await stopRuntime
   if (quitting || signingOut || generation !== runtimeGeneration || account.expiresAt <= Date.now()) return
   const wasAllowed = canUseRuntime()
   clearAccountTimers()
-  setRuntimeAccess(account.expiresAt)
+  setRuntimeAccess(account)
+  if (!canUseRuntime()) {
+    lockDesktop()
+    return
+  }
   const remaining = account.expiresAt - Date.now()
   expiryTimer = setTimeout(lockDesktop, remaining)
   // When an early refresh fails, the old verified token can live to expiry.
@@ -472,7 +495,7 @@ async function allowDesktop(account: VerifiedAccount): Promise<void> {
 }
 
 function checkDesktopAccess(renew = false): Promise<boolean> {
-  if (signingOut || browserSignIn || quitting) return Promise.resolve(false)
+  if (offlinePreview || signingOut || browserSignIn || quitting) return Promise.resolve(false)
   if (expiryTimer && !canUseRuntime()) lockDesktop()
   if (!renew && canUseRuntime()) return Promise.resolve(true)
   if (desktopVerification) return desktopVerification
@@ -515,6 +538,9 @@ function registerIpc(): void {
     handler: (...args: T) => unknown | Promise<unknown>
   ): void => {
     ipcMain.handle(channel, guardIpcHandler(validSender, (...args: T) => {
+      if (preview && !previewChannelAllowed(channel, pilot)) {
+        throw new Error('This action is unavailable in the isolated preview.')
+      }
       if (!SIGNED_OUT_CHANNELS.has(channel)) requireRuntimeAccess()
       return handler(...args)
     }))
@@ -540,6 +566,7 @@ function registerIpc(): void {
     desktopMenuState = next
     refreshTrayMenu()
   })
+  handle('collie:engine-state', currentEngine)
   handle('collie:core-state', () => coreState())
   // #122: the renderer no longer holds the per-boot token or opens its own
   // socket to the core. Every command is relayed here, over main's single
@@ -772,7 +799,7 @@ function registerIpc(): void {
     return folders
   })
   handle('collie:open-external', (url: string) => {
-    if (isSafeExternalUrl(url)) shell.openExternal(url)
+    if (!preview && isSafeExternalUrl(url)) shell.openExternal(url)
   })
   handle('collie:show-window', showMainWindow)
   handle('collie:pet-command', (command: string): boolean => {
@@ -884,14 +911,18 @@ app.whenReady().then(async () => {
   // A rejected launch must never create a window, tray, or supervised core.
   if (!gotLock) return
   // Count launched installs even if onboarding or core startup fails.
-  startHeartbeat(readProductMetrics)
+  if (!preview) startHeartbeat(readProductMetrics)
   // Windows toasts (OS notifications) require an App User Model ID before
   // any notification is created, or they are silently dropped.
   if (process.platform === 'win32') {
-    // Match the installer shortcut identity for Windows taskbar grouping.
-    app.setAppUserModelId('com.collie.app')
+    app.setAppUserModelId(preview ? 'com.collie.app.preview' : 'com.collie.app')
   }
-  await startKeychainServer()
+  if (preview) {
+    session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !previewRequestAllowed(details.url) })
+    })
+  }
+  if (!offlinePreview) await startKeychainServer(!preview)
   if (quitting) return
   registerIpc()
   createWindow()
@@ -914,9 +945,9 @@ app.whenReady().then(async () => {
   onCoreReady(() => {
     if (!canUseRuntime()) return
     connectCoreBroker()
-    flushMetrics(readProductMetrics)
+    if (!preview) flushMetrics(readProductMetrics)
     void pushStoredSecretsToCore()
-    startCollaborationReconciliation()
+    if (!preview) startCollaborationReconciliation()
   })
   powerMonitor.on('resume', () => {
     // The host clock can advance past expiry while Electron is suspended.
@@ -925,12 +956,14 @@ app.whenReady().then(async () => {
   void checkDesktopAccess()
   // Check for updates even while desktop sign-in is pending.
   // A pending failed-update notice keeps the stage: the user drives the next check.
-  updateCheckTimer = setTimeout(() => {
-    updateCheckTimer = null
-    if (!updates.getStatus().failedUpdate) {
-      void updates.check()
-    }
-  }, 15_000)
+  if (!preview) {
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = null
+      if (!updates.getStatus().failedUpdate) {
+        void updates.check()
+      }
+    }, 15_000)
+  }
 
 })
 
@@ -938,7 +971,7 @@ app.on('before-quit', () => {
   quitting = true
   browserSignIn?.abort()
   clearAccountTimers()
-  setRuntimeAccess(0)
+  setRuntimeAccess(null)
   tray?.destroy()
   tray = null
   // A pending reload must not fire after the app has started quitting.

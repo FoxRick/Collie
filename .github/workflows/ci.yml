@@ -67,8 +67,19 @@ jobs:
           cache: pip
           cache-dependency-path: collie-core/pyproject.toml
 
-      - name: Install core with dev extras
-        run: python -m pip install -e ".[dev]"
+      - name: Check nanobot import boundary
+        working-directory: tools
+        run: |
+          python -m unittest test_check_engine_boundary test_nanobot_sessions test_build_upstream
+          python check_engine_boundary.py
+
+      - name: Verify upstream wheel and install test dependencies
+        shell: bash
+        run: |
+          test ! -e nanobot && test ! -e nanobot.py || { echo "::error::Vendored engine shadows upstream"; exit 1; }
+          python -m venv .venv
+          .venv/bin/python -I ../tools/build_upstream.py --install --build
+          python -c "import pathlib,sys; print(pathlib.Path('.venv', 'Scripts' if sys.platform == 'win32' else 'bin').resolve())" >> "$GITHUB_PATH"
 
       - name: Install tkinter for the pet tests (best effort)
         # The desktop pet (tests/collie/test_pet_status.py) is a tkinter GUI.
@@ -80,12 +91,9 @@ jobs:
           sudo apt-get install -y python3-tk || echo "python3-tk unavailable; pet tests will be ignored"
 
       - name: Lint (ruff)
-        run: python -m ruff check nanobot collie_core tests
+        run: python -m ruff check collie_core tests
 
       - name: Format check (ruff format — Collie-owned code only)
-        # Vendored nanobot/ and the upstream test suites keep their legacy
-        # style; ruff format enforces one canonical style on the code the
-        # team writes (collie_core + tests/collie + tests/tools).
         run: python -m ruff format --check collie_core tests/collie tests/tools
 
       - name: Test (full backend suite, with the coverage gate)
@@ -109,13 +117,9 @@ jobs:
           # The full suite (tests/ — not just tests/collie) gates merges so
           # tests/tools, tests/providers and the rest cannot regress silently.
           #
-          # --cov activates the pyproject floor (coverage.report.fail_under
-          # = 42). The authoritative baseline lives in pyproject.toml
-          # (measured 2026-08-08 on main: ~44.45% with nanobot/webui
-          # excluded) — update that note, not this one, when coverage
-          # moves.
+          # Keep the 42% coverage floor in pyproject.toml for Collie-owned code.
           python -m pytest tests -q $PET \
-            --cov=nanobot --cov=collie_core --cov-report=term-missing \
+            --cov=collie_core --cov-report=term-missing \
             --deselect tests/collie/test_ipc.py::test_read_write_file_rejects_escape_paths
 
   # The supported product runtime is Windows + CPython 3.12 (see
@@ -138,15 +142,18 @@ jobs:
           cache: pip
           cache-dependency-path: collie-core/pyproject.toml
 
-      - name: Install core with dev extras
-        run: python -m pip install -e ".[dev]"
+      - name: Verify upstream wheel and install test dependencies
+        shell: bash
+        run: |
+          test ! -e nanobot && test ! -e nanobot.py || { echo "::error::Vendored engine shadows upstream"; exit 1; }
+          python -m venv .venv
+          .venv/Scripts/python.exe -I ../tools/build_upstream.py --install --build
+          python -c "import pathlib,sys; print(pathlib.Path('.venv', 'Scripts' if sys.platform == 'win32' else 'bin').resolve())" >> "$GITHUB_PATH"
 
       - name: Lint (ruff)
-        run: python -m ruff check nanobot collie_core tests
+        run: python -m ruff check collie_core tests
 
       - name: Format check (ruff format — Collie-owned code only)
-        # Same scope as the Linux job: Collie-owned code only, vendored
-        # nanobot/ and upstream tests keep legacy style.
         run: python -m ruff format --check collie_core tests/collie tests/tools
 
       - name: Test (full backend suite, no deselection)

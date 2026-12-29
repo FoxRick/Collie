@@ -242,6 +242,7 @@ interface Props {
   setText: Dispatch<SetStateAction<string>>
   attachments: AttachmentDraft[]
   setAttachments: Dispatch<SetStateAction<AttachmentDraft[]>>
+  sendDisabled?: boolean
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
   onStop: () => void
   busy: boolean
@@ -276,6 +277,7 @@ export default function ChatInput({
   setText,
   attachments,
   setAttachments,
+  sendDisabled,
   onSend,
   onStop,
   busy,
@@ -447,7 +449,7 @@ export default function ChatInput({
     if (submittingRef.current) return
     dictationRef.current?.cancel()
     const trimmed = text.trim()
-    if (!trimmed && attachments.length === 0) return
+    if (sendDisabled || (!trimmed && attachments.length === 0)) return
     if (steering && attachments.length > 0) {
       // Mid-turn steering cannot carry files — never drop them silently.
       setAttachmentError(
@@ -746,7 +748,7 @@ export default function ChatInput({
         <button
           type="button"
           onClick={() => void submit()}
-          disabled={!text.trim() && attachments.length === 0}
+          disabled={sendDisabled || (!text.trim() && attachments.length === 0)}
           title={steering ? 'Add instructions to this task' : t('chat.send')}
           aria-label={steering ? 'Add instructions to this task' : t('chat.send')}
           className="composer-send shrink-0 transition disabled:opacity-35"

@@ -56,9 +56,11 @@ def test_import_preview_normalizes_token_alias_and_raw_authorization() -> None:
 
 
 def test_static_secret_is_protected_and_lifecycle_results_are_revisioned(tmp_path: Path) -> None:
+    expected = "secret-value"
+
     class Driver:
         def connect_and_probe(self, definition, connection_id):
-            assert store.load(f"connector:{connection_id}")["static"]["value"] == "secret-value"
+            assert store.load(f"connector:{connection_id}")["static"]["value"] == expected
             return ProbeResult(
                 tools=[{"name": "search", "risk": "read", "schema_hash": "h", "annotations": {}}]
             )
@@ -88,8 +90,17 @@ def test_static_secret_is_protected_and_lifecycle_results_are_revisioned(tmp_pat
     assert result["operation_id"] == "op_static"
     assert result["operation_revision"] == 0
     assert "secret-value" not in repr(result)
-    removed = manager.remove("con_static", operation_revision=0)
-    assert removed["operation_revision"] == 1
+    original = manager.mcp_servers_for_config()
+    revision = store.revision("connector:con_static")
+    expected = "replacement-value"
+    manager.reconnect("con_static", secret={"token": expected}, operation_revision=0)
+    rotated = manager.mcp_servers_for_config()
+    assert original.keys() == rotated.keys()
+    assert original != rotated
+    assert expected not in repr(rotated)
+    assert not store.save_if_revision("connector:con_static", {}, revision)
+    removed = manager.remove("con_static", operation_revision=1)
+    assert removed["operation_revision"] == 2
     assert store.load("connector:con_static") is None
 
 

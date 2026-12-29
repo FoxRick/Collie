@@ -13,9 +13,8 @@ from typing import Any
 
 import yaml
 
+from collie_core.engine.memory import BUILTIN_SKILLS_DIR, SkillsLoader, skill_boundary_hook
 from collie_core.versions import VersionStore
-from nanobot.agent.hook import AgentHook
-from nanobot.agent.skills import BUILTIN_SKILLS_DIR, SkillsLoader
 
 
 class SkillManager:
@@ -236,15 +235,13 @@ class SkillManager:
             if problems:
                 self.db.set_setting("skills.problems", problems)
 
-    def turn_hook(self, _context: Any) -> AgentHook:
-        manager = self
+    def turn_hook(self, _context: Any) -> Any:
         with self._lock:
             self._runs += 1
 
-        class SkillBoundaryHook(AgentHook):
-            async def on_finally(self, context: Any) -> None:
-                with manager._lock:
-                    manager._runs -= 1
-                    manager.flush()
+        def finish() -> None:
+            with self._lock:
+                self._runs -= 1
+                self.flush()
 
-        return SkillBoundaryHook()
+        return skill_boundary_hook(finish)

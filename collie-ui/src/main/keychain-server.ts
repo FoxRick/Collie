@@ -55,7 +55,7 @@ function writeJson(res: ServerResponse, code: number, body: unknown): void {
  * is listening, or null when secure storage is unavailable (so the core stays
  * gated). Safe to call once per boot; repeated calls return the same address.
  */
-export async function startKeychainServer(): Promise<KeychainAddress | null> {
+export async function startKeychainServer(allowManagedInference = true): Promise<KeychainAddress | null> {
   if (address) return address
   if (!secureStorageAvailable()) {
     address = null
@@ -73,6 +73,10 @@ export async function startKeychainServer(): Promise<KeychainAddress | null> {
       return
     }
     if (inference) {
+      if (!allowManagedInference) {
+        writeJson(res, 403, { error: 'Managed inference is disabled in preview.' })
+        return
+      }
       void forwardManagedInference(req, res)
       return
     }

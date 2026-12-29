@@ -24,6 +24,7 @@ export const configureWelcomeApiKey = configureApiKeyProvider
 
 /** Turn bare URLs inside error copy into real links (warm copy, clickable help). */
 function linkify(text: string): React.ReactNode[] {
+  if (window.account?.authenticatedPilot) return [text]
   const parts = text.split(/(https?:\/\/[^\s]+)/g)
   return parts.map((part, index) =>
     /^https?:\/\//.test(part) ? (
@@ -428,7 +429,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
         </div>
 
         {accountAction}
-        <ManagedInferenceCard onActivated={onDone} />
+        {!window.account?.authenticatedPilot && <ManagedInferenceCard onActivated={onDone} />}
         <button
           onClick={() => void signInOAuth('chatgpt')}
           disabled={busyOAuth !== null || busyKey || busyLocal}
@@ -566,7 +567,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
                 )}
               </div>
 
-              {provider === 'anthropic' && (
+              {!window.account?.authenticatedPilot && provider === 'anthropic' && (
                 <button
                   type="button"
                   className="self-start text-sm underline"
@@ -762,7 +763,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
           </div>
         )}
 
-        <button
+        {!window.account?.authenticatedPilot && <button
           onClick={() => void window.collie?.openExternal(HELP_URL)}
           className="rounded-xl border border-dashed p-4 text-left transition hover:shadow-md"
           style={{ borderColor: 'var(--collie-border)' }}
@@ -776,7 +777,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
               </div>
             </div>
           </div>
-        </button>
+        </button>}
 
         {error && (
           <div

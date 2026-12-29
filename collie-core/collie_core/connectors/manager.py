@@ -644,6 +644,9 @@ class ConnectorManager:
                 status=ConnectionStatus.AUTHORIZING.value,
                 enabled_capabilities=list(definition.capabilities),
             )
+            if previous_row is not None:
+                # Retire writers from the old session before replacing credentials.
+                self.credentials.invalidate(f"connector:{connection_id}")
             if pending_static is not None:
                 self.credentials.save(f"connector:{connection_id}", {"static": pending_static})
             self._connecting.add(connection_id)
@@ -739,6 +742,7 @@ class ConnectorManager:
                         last_error_code=code,
                         last_error_message=self._friendly_error(code),
                     )
+            self._notify_runtime_change()
             raise ValueError(self._friendly_error(code)) from error
         finally:
             with self._lock:
@@ -916,6 +920,7 @@ class ConnectorManager:
                         last_error_code=code,
                         last_error_message=self._friendly_error(code),
                     )
+            self._notify_runtime_change()
             raise ValueError(self._friendly_error(code)) from error
         self._notify_runtime_change()
         view = self._connection_view(updated)
@@ -1144,7 +1149,11 @@ class ConnectorManager:
                 for tool in self.db.list_connector_tools(str(row["id"]))
             }
             inventory_fingerprint = hashlib.sha256(
-                json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
+                json.dumps(
+                    [self.credentials.revision(f"connector:{row['id']}"), inventory],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
             ).hexdigest()
             servers[name] = {
                 "type": "sse"

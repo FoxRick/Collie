@@ -25,6 +25,7 @@ export interface FailedUpdateInfo {
 }
 
 export interface UpdateStatus {
+  preview?: boolean
   phase: UpdatePhase
   currentVersion: string
   availableVersion?: string
@@ -85,6 +86,8 @@ const api = {
       void ipcRenderer.invoke('collie:desktop-ready', false).catch(() => undefined)
     }
   },
+  engineState: (): Promise<import('../shared/engine').EngineState> =>
+    ipcRenderer.invoke('collie:engine-state'),
   coreState: (): Promise<{ state: string; port: number; token: string; error: string }> =>
     ipcRenderer.invoke('collie:core-state'),
   // #122: renderer -> main -> core command relay. The renderer builds a
@@ -179,6 +182,9 @@ const api = {
 }
 
 const accountApi = {
+  // Display hint only. Main independently enforces the preview restrictions.
+  isolatedPreview: process.argv.includes('--collie-isolated-preview'),
+  authenticatedPilot: process.argv.includes('--collie-authenticated-pilot'),
   inferenceStatus: (): Promise<{ configured: boolean; available: boolean; signedIn: boolean; remaining: number; limit: number; resetsAt: string | null; message: string }> =>
     ipcRenderer.invoke('account:inference-status'),
   useInference: (): Promise<{ configured: boolean; error?: string }> =>

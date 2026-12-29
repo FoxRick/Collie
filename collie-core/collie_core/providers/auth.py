@@ -23,6 +23,12 @@ CODEX_DEFAULT_MODEL = "openai-codex/gpt-5.4"
 CHATGPT = "chatgpt"
 CLAUDE = "claude"
 
+# oauth-cli-kit uses a POSIX-only file lock. Serialize token rotation on
+# Windows too, without making logout wait for an in-flight HTTP request.
+_refresh_lock = Lock()
+_credential_lock = Lock()
+_credential_generation = 0
+
 
 def _codex_provider_and_storage():
     from oauth_cli_kit.providers import OPENAI_CODEX_PROVIDER
@@ -49,10 +55,18 @@ def _is_legacy_claude(provider: str) -> bool:
 
 def get_chatgpt_token():
     """Read and refresh the same protected token used by desktop sign-in."""
+    return _current_token(*_codex_provider_and_storage())
+
+
+def _current_token(config, storage):
     from oauth_cli_kit import get_token
 
-    config, storage = _codex_provider_and_storage()
-    return get_token(provider=config, storage=storage)
+    staged = _StagedTokenStorage(storage, Event())
+    with _refresh_lock:
+        token = get_token(provider=config, storage=staged)
+        if not staged.commit(refresh=True):
+            raise OAuthLoginCancelledError("ChatGPT authorization changed.")
+        return token
 
 
 class OAuthFlowError(ValueError):
@@ -68,6 +82,8 @@ class _StagedTokenStorage:
 
     def __init__(self, storage: Any, cancelled: Event) -> None:
         self._storage = storage
+        with _credential_lock:
+            self._generation = _credential_generation
         self._cancelled = cancelled
         self._lock = Lock()
         self._token: Any = None
@@ -76,20 +92,26 @@ class _StagedTokenStorage:
         return self._storage.get_token_path()
 
     def load(self) -> Any:
-        return self._storage.load()
+        with _credential_lock:
+            if self._generation != _credential_generation:
+                raise OAuthLoginCancelledError("ChatGPT authorization changed.")
+            return self._storage.load()
 
     def save(self, token: Any) -> None:
         with self._lock:
             if not self._cancelled.is_set():
                 self._token = token
 
-    def commit(self) -> bool:
-        with self._lock:
-            if self._cancelled.is_set():
+    def commit(self, *, refresh: bool = False) -> bool:
+        global _credential_generation
+        with self._lock, _credential_lock:
+            if self._cancelled.is_set() or self._generation != _credential_generation:
                 self._token = None
                 return False
             if self._token is not None:
                 self._storage.save(self._token)
+                if not refresh:
+                    _credential_generation += 1
                 self._token = None
             return True
 
@@ -136,13 +158,13 @@ class OAuthLoginAttempt:
     async def validate(self, model: str) -> None:
         import asyncio
 
-        from nanobot.providers.openai_codex_provider import OpenAICodexProvider
+        from collie_core.engine.providers import codex_provider
 
-        provider = OpenAICodexProvider(default_model=model, token_loader=lambda: self._token)
+        provider = codex_provider(model, lambda: self._token)
         try:
             async with asyncio.timeout(20):
                 response = await provider.chat(
-                    [{"role": "user", "content": "Reply with OK."}],
+                    messages=[{"role": "user", "content": "Reply with OK."}],
                     reasoning_effort="low",
                 )
         except TimeoutError:
@@ -284,8 +306,13 @@ def _login_with_storage(
 
     check_cancelled()
     token = None
-    with suppress(Exception):
-        token = get_token(provider=config, storage=storage)
+    try:
+        with _refresh_lock:
+            token = get_token(provider=config, storage=storage)
+    except OAuthLoginCancelledError:
+        raise
+    except Exception:
+        pass  # No usable cached token. Continue with interactive sign-in.
     check_cancelled()
     if not (token and token.access):
         try:
@@ -318,7 +345,11 @@ def _login_with_storage(
 def login_provider(provider: str) -> dict[str, Any]:
     """Run the interactive OAuth flow (opens the default browser)."""
     canonical, (config, storage) = _spec(provider)
-    return _login_with_storage(canonical, config, storage)
+    staged = _StagedTokenStorage(storage, Event())
+    result = _login_with_storage(canonical, config, staged)
+    if not staged.commit():
+        raise OAuthLoginCancelledError("ChatGPT authorization changed.")
+    return result
 
 
 def logout_provider(provider: str) -> dict[str, Any]:
@@ -329,20 +360,22 @@ def logout_provider(provider: str) -> dict[str, Any]:
         canonical, storage = CLAUDE, DpapiTokenStorage(token_filename="claude.json")
     else:
         canonical, (_cfg, storage) = _spec(provider)
-    storage.delete()
+    global _credential_generation
+    with _credential_lock:
+        if canonical == CHATGPT:
+            _credential_generation += 1
+        storage.delete()
     return {"provider": canonical, "signed_in": False}
 
 
 def oauth_status(provider: str) -> dict[str, Any]:
     """Report whether a working token exists (refreshing if needed)."""
-    from oauth_cli_kit import get_token
-
     if _is_legacy_claude(provider):
         return {"provider": CLAUDE, "signed_in": False, "account_id": None}
-    canonical, (cfg, storage) = _spec(provider)
+    canonical, (config, storage) = _spec(provider)
     token = None
     with suppress(Exception):
-        token = get_token(provider=cfg, storage=storage)
+        token = _current_token(config, storage)
     signed_in = bool(token and token.access)
     return {
         "provider": canonical,

@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from collie_core.engine.tool_api import Tool, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk
-from nanobot.agent.tools.base import Tool, tool_parameters
 
 __all__ = ["SetModelTool", "bind_model_switcher", "model_switcher"]
 

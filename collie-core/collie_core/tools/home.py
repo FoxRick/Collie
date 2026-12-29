@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from collie_core.engine.tool_api import Tool, tool_parameters
 from collie_core.tools.services_bridge import connected_service_id, mcp_tools_hint
-from nanobot.agent.tools.base import Tool, tool_parameters
 
 __all__ = ["SmartHomeTool"]
 

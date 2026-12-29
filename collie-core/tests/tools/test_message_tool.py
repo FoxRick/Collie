@@ -1,9 +1,8 @@
 import os
 
 import pytest
-
 from nanobot.agent.tools.context import RequestContext, request_context
-from nanobot.agent.tools.message import MessageTool
+from nanobot.agent.tools.message import MessageTool, capture_message_reply
 from nanobot.bus.events import OutboundMessage
 from nanobot.config.paths import get_workspace_path
 
@@ -62,7 +61,7 @@ async def test_message_tool_suppresses_delivery_when_active() -> None:
 
 
 @pytest.mark.asyncio
-async def test_message_tool_marks_channel_delivery_only_when_enabled() -> None:
+async def test_message_tool_reply_receipt_only_for_matching_target() -> None:
     sent: list[OutboundMessage] = []
 
     async def _send(msg: OutboundMessage) -> None:
@@ -71,14 +70,12 @@ async def test_message_tool_marks_channel_delivery_only_when_enabled() -> None:
     tool = MessageTool(send_callback=_send)
 
     await tool.execute(content="normal", channel="telegram", chat_id="1")
-    token = tool.set_record_channel_delivery(True)
-    try:
+    with capture_message_reply(("telegram", "1"), ("req",)) as receipt:
         await tool.execute(content="cron", channel="telegram", chat_id="1")
-    finally:
-        tool.reset_record_channel_delivery(token)
 
     assert sent[0].metadata == {}
-    assert sent[1].metadata == {"_record_channel_delivery": True}
+    assert sent[1].metadata == {"response_input_ids": ["req"]}
+    assert receipt.delivered
 
 
 @pytest.mark.asyncio
@@ -341,47 +338,32 @@ async def test_message_tool_tracks_turn_media_for_same_target(tmp_path) -> None:
     f = tmp_path / "doc.md"
     f.write_text("hello", encoding="utf-8")
     with request_context(RequestContext(channel="websocket", chat_id="chat-1", metadata={})):
-        tool.start_turn()
-        await tool.execute(
-            content="see file",
-            channel="websocket",
-            chat_id="chat-1",
-            media=[str(f)],
-        )
-        assert tool.turn_delivered_media_paths() == [str(f.resolve())]
-
-
-@pytest.mark.asyncio
-async def test_message_tool_start_turn_clears_tracked_media(tmp_path) -> None:
-    async def _send(msg: OutboundMessage) -> None:
-        pass
-
-    tool = MessageTool(send_callback=_send)
-    f = tmp_path / "doc.md"
-    f.write_text("hello", encoding="utf-8")
-    with request_context(RequestContext(channel="websocket", chat_id="chat-1", metadata={})):
-        tool.start_turn()
-        await tool.execute(content="see file", media=[str(f)])
-        tool.start_turn()
-        assert tool.turn_delivered_media_paths() == []
+        with capture_message_reply(("websocket", "chat-1"), ("a",)) as receipt:
+            await tool.execute(content="see file", media=[str(f)])
+        assert receipt.delivered
+        assert sent[0].media == [str(f.resolve())]
+        with capture_message_reply(("websocket", "chat-1"), ("b",)) as next_turn:
+            assert not next_turn.delivered
 
 
 @pytest.mark.asyncio
 async def test_message_tool_cross_target_does_not_track_turn_media(tmp_path) -> None:
+    sent = []
+
     async def _send(msg: OutboundMessage) -> None:
-        pass
+        sent.append(msg)
 
     tool = MessageTool(send_callback=_send)
     f = tmp_path / "doc.md"
     f.write_text("hello", encoding="utf-8")
     with request_context(RequestContext(channel="websocket", chat_id="chat-1", metadata={})):
-        await tool.execute(
-            content="see file",
-            channel="telegram",
-            chat_id="tg-other",
-            media=[str(f)],
-        )
-        assert tool.turn_delivered_media_paths() == []
+        with capture_message_reply(("websocket", "chat-1"), ("a",)) as receipt:
+            await tool.execute(
+                content="see file", channel="telegram", chat_id="tg-other", media=[str(f)]
+            )
+        assert not receipt.delivered
+        assert sent[0].media == [str(f.resolve())]
+        assert "response_input_ids" not in sent[0].metadata
 
 
 @pytest.mark.asyncio

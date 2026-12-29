@@ -1,3 +1,5 @@
+import { useEngine } from '../../lib/engine'
+import { supports } from '../../../../shared/engine'
 import { CheckCircle2, ClipboardList, Pencil, Repeat2, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { collieClient } from '../../lib/ipc'
@@ -22,6 +24,7 @@ interface Props {
 
 export default function PlanCard({ data }: Props): React.JSX.Element {
   const [state, setState] = useState<'ready' | 'starting' | 'started' | 'error'>('ready')
+  const routines = supports(useEngine(), 'routines')
   const [routineState, setRoutineState] = useState<'ready' | 'saving' | 'saved' | 'error'>('ready')
   const [changeState, setChangeState] = useState<PlanChangeState | null>(null)
   const [changeMessage, setChangeMessage] = useState('')
@@ -125,7 +128,7 @@ export default function PlanCard({ data }: Props): React.JSX.Element {
         >
           <Pencil size={14} /> {changeLabel}
         </button>
-        <button
+        {routines && <button
           type="button"
           className="secondary-button"
           disabled={routineState === 'saving' || routineState === 'saved'}
@@ -135,7 +138,7 @@ export default function PlanCard({ data }: Props): React.JSX.Element {
           {routineState === 'saved'
             ? 'Routine saved'
             : routineState === 'error' ? 'Try saving again' : 'Save as routine'}
-        </button>
+        </button>}
         <button
           type="button"
           className="primary-button"

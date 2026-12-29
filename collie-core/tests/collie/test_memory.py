@@ -150,9 +150,10 @@ async def test_remember_tool_disabled_without_store(tmp_path: Path) -> None:
 
 
 def test_tool_loader_discovers_collie_tools(store: ProfileStore) -> None:
-    import collie_core.tools as collie_tools
     from nanobot.agent.tools.loader import ToolLoader
     from nanobot.agent.tools.registry import ToolRegistry
+
+    import collie_core.tools as collie_tools
 
     bind_profile_store(store)
     loader = ToolLoader(collie_tools)

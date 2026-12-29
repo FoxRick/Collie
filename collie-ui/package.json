@@ -1,6 +1,6 @@
 {
   "name": "collie",
-  "version": "0.1.0-alpha.7.8",
+  "version": "0.8.0-alpha.1",
   "description": "Your personal AI. With a dog.",
   "main": "./out/main/index.js",
   "author": "Collie",
@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
     "start": "electron-vite preview",
     "stage:core": "node scripts/stage-core.cjs",
+    "stage:next": "node scripts/stage-core.cjs --next",
+    "smoke:next": "node scripts/smoke-packaged-core.cjs --staged --next",
     "smoke:packaged-core": "node scripts/smoke-packaged-core.cjs",
     "provenance:write": "node scripts/build-provenance.cjs write",
     "provenance": "node scripts/build-provenance.cjs print",

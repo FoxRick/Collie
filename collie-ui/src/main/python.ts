@@ -1,8 +1,9 @@
+import { profileRecoveryMessage } from '../shared/recovery'
 import { ChildProcess, spawn } from 'child_process'
 import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
 import { join, resolve } from 'path'
-import { inspectDevPythonEnvironment } from './python-environment'
+import { coreArguments, inspectDevPythonEnvironment } from './python-environment'
 import { resetSecretsConsumption } from './secrets'
 import { keychainAddress } from './keychain-server'
 import {
@@ -11,9 +12,10 @@ import {
   parseCoreProtocolLine,
   RestartBudget
 } from './core-supervision'
-import { resolveCorePort } from './core-port'
+import { freeLoopbackPort, resolveCorePort } from './core-port'
 import { terminateProcessTree } from './process-tree'
-import { canUseRuntime } from './runtime-access'
+import { isPreviewEnvironment } from './preview-profile'
+import { runtimeAccountId } from './runtime-access'
 
 const IPC_PORT = Number(process.env.COLLIE_IPC_PORT || 3818)
 
@@ -24,6 +26,11 @@ const IPC_PORT = Number(process.env.COLLIE_IPC_PORT || 3818)
 export const ipcToken = randomBytes(32).toString('hex')
 /** Separate capability for account/device binding; never exposed to the renderer. */
 export const collaborationIdentityBindToken = randomBytes(32).toString('hex')
+
+// This build always launches the upstream wheel, even during checkout cleanup.
+export function expectedEngineSource(): 'upstream' | 'vendored' {
+  return 'upstream'
+}
 
 let spawnGeneration = 0
 let child: ChildProcess | null = null
@@ -90,8 +97,10 @@ export function coreRoot(isDev: boolean): string {
     : join(process.resourcesPath, 'collie-core')
 }
 
-export async function spawnCore(isDev: boolean): Promise<void> {
-  if (!canUseRuntime() || child) return
+export async function spawnCore(isDev: boolean, previewRoot: string | null): Promise<void> {
+  const accountId = runtimeAccountId()
+  if (!accountId || child) return
+  lastError = ''
   const generation = ++spawnGeneration
   const python = findPython(isDev)
   if (!python) {
@@ -111,7 +120,26 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   // Environment hygiene: never leak dev-machine Python paths into the core,
   // and put the bundled Node runtime first on PATH so Node MCP servers work
   // in the packaged app.
-  const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUNBUFFERED: '1' }
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  // Windows resolves environment names case-insensitively. Discard every
+  // inherited spelling before supplying the host-verified owner. Device
+  // binding still goes through the protected collaboration bridge.
+  for (const key of Object.keys(env)) {
+    if (/^COLLIE_(ACCOUNT|DEVICE)_ID$/i.test(key)) delete env[key]
+  }
+  let preview: boolean
+  try {
+    preview = isPreviewEnvironment(env, previewRoot)
+    if (isDev && !preview) throw new Error('Development requires an isolated profile.')
+  } catch {
+    state = 'failed'
+    lastError = 'Collie could not verify the selected profile. Restart the app.'
+    return
+  }
+  if (preview) {
+    // Dependencies may consult the OS home even when Collie uses COLLIE_HOME.
+    env.HOME = env.USERPROFILE = env.COLLIE_HOME
+  }
   delete env.PYTHONPATH
   delete env.PYTHONHOME
   delete env.VIRTUAL_ENV
@@ -128,10 +156,12 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   // A leftover process — usually a core from a session that crashed — can still
   // own the configured port. Ask for a free one rather than failing every
   // respawn against the same collision until the restart budget is spent.
-  const port = await resolveCorePort(IPC_PORT).catch(() => IPC_PORT)
-  if (!canUseRuntime() || generation !== spawnGeneration) return
+  const port = preview
+    ? await freeLoopbackPort()
+    : await resolveCorePort(IPC_PORT).catch(() => IPC_PORT)
+  if (generation !== spawnGeneration || runtimeAccountId() !== accountId) return
   activePort = port
-  if (activePort !== IPC_PORT) {
+  if (!preview && activePort !== IPC_PORT) {
     console.warn(`[core] port ${IPC_PORT} is unavailable; starting the core on ${activePort}`)
   }
 
@@ -148,16 +178,17 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   const keychain = keychainAddress()
   const spawnedChild = spawn(
     python,
-    ['-m', 'collie_core.runtime', '--port', String(activePort)],
+    coreArguments(activePort),
     {
       cwd,
       env: {
         ...env,
+        COLLIE_ACCOUNT_ID: accountId,
         COLLIE_IPC_PORT: String(activePort),
         COLLIE_TIMEZONE: Intl.DateTimeFormat().resolvedOptions().timeZone,
         COLLIE_IPC_TOKEN: ipcToken,
         COLLIE_IDENTITY_BIND_TOKEN: collaborationIdentityBindToken,
-        COLLIE_PRODUCT_METRICS: isDev ? '0' : '1',
+        COLLIE_PRODUCT_METRICS: isDev || preview ? '0' : '1',
         COLLIE_MCP_RUNTIME_ROOT: bundledMcpRuntime(isDev),
         ...(keychain
           ? {
@@ -180,18 +211,21 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   let finished = false
   let readySeen = false
   let processError = ''
+  let recovery: string | undefined
 
   const handleLine = (line: string, source: 'stdout' | 'stderr'): void => {
+    if (generation !== spawnGeneration || runtimeAccountId() !== accountId) return
     const trimmed = line.trim()
-    if (!trimmed) return
-    console.log(`[core] ${trimmed}`)
+    if (!trimmed || recovery) return
     const message = parseCoreProtocolLine(trimmed)
     if (message.kind === 'fatal' && state !== 'stopped') {
-      processError = message.error
+      if (source === 'stdout' && !readySeen) recovery = profileRecoveryMessage(message.error)
+      processError = recovery ?? message.error
       state = 'failed'
-      lastError = message.error
+      lastError = processError
       return
     }
+    console.log(`[core] ${trimmed}`)
     if (source !== 'stdout' || state !== 'starting' || message.kind !== 'ready') return
     if (message.port !== null) readyPort = message.port
     state = 'running'
@@ -213,7 +247,7 @@ export async function spawnCore(isDev: boolean): Promise<void> {
   }
 
   const finish = (code: number | null, error = ''): void => {
-    if (finished) return
+    if (finished || generation !== spawnGeneration) return
     finished = true
     flushOutput()
     if (healthyTimer) {
@@ -222,6 +256,8 @@ export async function spawnCore(isDev: boolean): Promise<void> {
     }
     const intentional = state === 'stopped'
     if (child === spawnedChild) child = null
+    // A profile lock or migration failure needs user action, not a restart loop.
+    if (recovery) return
     const shouldRespawn = restartBudget.recordExit(code, intentional, Date.now())
     if (intentional) return
     if (error) processError = error
@@ -230,7 +266,7 @@ export async function spawnCore(isDev: boolean): Promise<void> {
     if (shouldRespawn && !respawnTimer) {
       respawnTimer = setTimeout(() => {
         respawnTimer = null
-        if (state === 'failed') void spawnCore(isDev)
+        if (state === 'failed' && runtimeAccountId() === accountId) void spawnCore(isDev, previewRoot)
       }, RESPAWN_DELAY_MS)
     }
   }

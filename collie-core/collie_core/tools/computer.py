@@ -4,9 +4,8 @@ import json
 from dataclasses import fields
 
 from collie_core.computer.contracts import ComputerCommand
+from collie_core.engine.tool_api import Tool, ToolResult, current_request_context
 from collie_core.permissions.models import ExecutionContext, PermissionRequest, Risk
-from nanobot.agent.tools.base import Tool, ToolResult
-from nanobot.agent.tools.context import current_request_context
 
 _service = None
 
