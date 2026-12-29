@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from nanobot.agent.runner import AgentRunner, AgentRunSpec
 from nanobot.agent.tools.base import ToolResult
 from nanobot.agent.tools.context import RequestContext, current_request_context, request_context
 from nanobot.agent.tools.registry import ToolRegistry
@@ -99,6 +98,8 @@ class CollieChildren:
         tool_factory: Callable[[ExecutionContext], ToolRegistry] | None = None,
         hook_factories=(),
     ):
+        from nanobot.agent.runner import AgentRunner
+
         self.bus = bus
         self.workspace = workspace
         self.settings = settings
@@ -216,6 +217,8 @@ class CollieChildren:
         self._recent.appendleft(dict(row, phase=phase, ended_at=time.monotonic(), outcome=outcome))
 
     async def _run(self, task, child: RequestContext, context, root, row, runtime):
+        from nanobot.agent.runner import AgentRunSpec
+
         outcome = "error"
         text = "I couldn't finish this specialist task."
         try:

@@ -2,6 +2,9 @@
 
 import errno
 import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -59,3 +62,33 @@ def test_windows_reclaim_excludes_current_python_host(monkeypatch):
     result = SimpleNamespace(stdout=f"{pid}\n{pid + 1}\n")
     monkeypatch.setattr(lifecycle.subprocess, "run", Mock(return_value=result))
     assert lifecycle._windows_core_holders(3818) == [pid + 1]
+
+
+def test_unconfigured_runtime_skips_agent_and_http_stack(tmp_path):
+    # A fresh interpreter avoids imports from pytest collection and other tests.
+    probe = '''
+import sys
+from collie_core.engine.metadata import upstream_active
+from collie_core.runtime import CollieRuntime
+
+runtime = CollieRuntime(port=0)
+assert upstream_active()
+assert runtime.loop is None
+unexpected = {"nanobot.agent.runner", "httpx"} & sys.modules.keys()
+assert not unexpected, unexpected
+'''
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"):
+        env[key] = str(tmp_path)
+    env.update(
+        COLLIE_PREVIEW_ROOT=str(tmp_path),
+        COLLIE_HOME=str(tmp_path / "core"),
+        COLLIE_ACCOUNT_ID="startup-test",
+    )
+    subprocess.run(
+        [sys.executable, "-B", "-s", "-c", probe],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        check=True,
+        timeout=60,
+    )

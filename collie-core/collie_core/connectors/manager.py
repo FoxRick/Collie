@@ -13,7 +13,6 @@ from typing import Any
 from loguru import logger
 
 from collie_core.connectors.catalog import CONNECTOR_CATALOG, connector_def
-from collie_core.connectors.drivers.official_mcp import OfficialMcpDriver
 from collie_core.connectors.import_config import import_preview as parse_import_preview
 from collie_core.connectors.import_config import validate_definition_payload
 from collie_core.connectors.models import (
@@ -75,6 +74,8 @@ class ConnectorManager:
 
     def _default_driver(self, definition: ConnectorDefinition) -> Any:
         if definition.driver == ConnectorDriverKind.OFFICIAL_MCP:
+            from collie_core.connectors.drivers.official_mcp import OfficialMcpDriver
+
             return OfficialMcpDriver(self.credentials)
         if definition.driver == ConnectorDriverKind.CUSTOM_MCP:
             from collie_core.connectors.drivers.remote_mcp import RemoteMcpDriver

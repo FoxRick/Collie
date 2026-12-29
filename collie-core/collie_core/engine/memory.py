@@ -6,8 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from nanobot.agent.hook import AgentHook, AgentTurnHookContext, CompositeHook
-from nanobot.agent.memory import MemoryStore
-from nanobot.agent.runner import AgentRunSpec
 from nanobot.agent.skills import BUILTIN_SKILLS_DIR as BUILTIN_SKILLS_DIR
 from nanobot.agent.skills import SkillsLoader as BaseSkillsLoader
 from nanobot.agent.tools.registry import ToolRegistry
@@ -41,6 +39,8 @@ def advance_history(loop: Any, cursor: int) -> None:
 
 
 def dream_key() -> str:
+    from nanobot.agent.memory import MemoryStore
+
     return MemoryStore.dream_session_key()
 
 
@@ -75,6 +75,8 @@ async def review_turn(
     *,
     hook: AgentHook | None = None,
 ) -> Any:
+    from nanobot.agent.runner import AgentRunSpec
+
     # The wheel removed execution_posture. Neither engine gets any tool,
     # session writer, continuation or extra finalization round.
     options = (
@@ -102,6 +104,8 @@ async def review_turn(
 
 
 async def prune_dream_sessions(loop: Any, workspace: Path) -> None:
+    from nanobot.agent.memory import MemoryStore
+
     if hasattr(MemoryStore, "prune_dream_sessions"):
         MemoryStore.prune_dream_sessions(workspace / "sessions", keep=10)
     else:
