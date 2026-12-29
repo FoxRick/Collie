@@ -169,7 +169,7 @@ class RoutineCommands:
         if not conv_id or self.db.get_conversation(conv_id) is None:
             conv_id = str(self.db.create_conversation(f"Routine: {row['name']}")["id"])
             self.db.set_setting(conv_key, conv_id)
-        if conv_id in self._chat_tasks and not self._chat_tasks[conv_id].done():
+        if self._turn_busy(conv_id):
             raise ValueError("This routine is already running.")
         run = self.db.create_run(
             trigger_type="manual",
@@ -231,7 +231,7 @@ class RoutineCommands:
         conv_id = str(previous.get("conversation_id") or "")
         if not conv_id or self.db.get_conversation(conv_id) is None:
             conv_id = str(self.db.create_conversation("Retried routine")["id"])
-        if conv_id in self._chat_tasks and not self._chat_tasks[conv_id].done():
+        if self._turn_busy(conv_id):
             raise ValueError("This routine is already running.")
         run = self.db.create_run(
             trigger_type="retry",

@@ -51,9 +51,10 @@ import re
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 from websockets.asyncio.server import ServerConnection, serve
@@ -192,6 +193,14 @@ def _safe_preview_data_url(attachment: dict[str, Any]) -> str | None:
     return preview
 
 
+@dataclass
+class _TurnState:
+    phase: Literal["queued", "stop_requested", "running", "finishing"] = "queued"
+    acknowledged: asyncio.Event | None = None
+    user_message: dict[str, Any] | None = None
+    superseded_checklist: dict[str, Any] | None = None
+
+
 class CollieIPCServer(
     CollaborationCommands,
     MemoryCommands,
@@ -307,7 +316,8 @@ class CollieIPCServer(
         self._clients: set[ServerConnection] = set()
         self._server: Any = None
         self._chat_tasks: dict[str, asyncio.Task] = {}
-        self._queued_turns: dict[asyncio.Task, bool] = {}
+        self._turns: dict[asyncio.Task, _TurnState] = {}
+        self._deleting_conversations: set[str] = set()
         self._command_tasks: set[asyncio.Task] = set()
         self._active_material_runs: dict[str, int] = {}
         self._background_tasks: set[asyncio.Task] = set()
@@ -450,17 +460,21 @@ class CollieIPCServer(
             )
         return result
 
-    async def _broadcast_run_step(self, run_id: str, step: dict[str, Any] | None) -> None:
+    async def _broadcast_step_update(self, run_id: str, step: dict[str, Any] | None) -> None:
+        if step is None:
+            return
         run = self.db.get_run(run_id)
         conversation_id = str((run or {}).get("conversation_id") or "")
-        if step is not None:
-            await self.broadcast(
-                {
-                    "type": "run_step_updated",
-                    "conversation_id": conversation_id,
-                    "step": step,
-                }
-            )
+        await self.broadcast(
+            {
+                "type": "run_step_updated",
+                "conversation_id": conversation_id,
+                "step": step,
+            }
+        )
+
+    async def _broadcast_run_step(self, run_id: str, step: dict[str, Any] | None) -> None:
+        await self._broadcast_step_update(run_id, step)
         await self._broadcast_task_state(self.db.get_run_task(run_id))
 
     # -- connection handling --------------------------------------------------------
@@ -802,9 +816,18 @@ class CollieIPCServer(
 
     async def _cmd_delete_conversation(self, connection: ServerConnection, frame: dict) -> dict:
         conv_id = str(frame["conversation_id"])
+        if conv_id in self._deleting_conversations:
+            raise ValueError("This conversation is already being deleted.")
+        self._deleting_conversations.add(conv_id)
+        try:
+            return await self._delete_conversation(conv_id)
+        finally:
+            self._deleting_conversations.discard(conv_id)
+
+    async def _delete_conversation(self, conv_id: str) -> dict:
         # Cancel any in-flight turn first: a running task keeps inserting into
         # a deleted conversation (FK violation + ghost replies).
-        task = self._chat_tasks.pop(conv_id, None)
+        task = self._chat_tasks.get(conv_id)
         if task is not None and not task.done():
             self._cancel_turn(task)
             await asyncio.gather(task, return_exceptions=True)
@@ -1170,24 +1193,37 @@ class CollieIPCServer(
         code = str(frame.get("code") or "").strip().upper()
         return {"denied": deny_code(code)}
 
-    def _track_chat_task(self, conv_id: str, task: asyncio.Task) -> None:
+    def _turn_busy(self, conv_id: str) -> bool:
+        task = self._chat_tasks.get(conv_id)
+        return conv_id in self._deleting_conversations or (task is not None and not task.done())
+
+    def _track_chat_task(
+        self, conv_id: str, task: asyncio.Task, state: _TurnState | None = None
+    ) -> None:
         self._chat_tasks[conv_id] = task
-        self._queued_turns[task] = False
+        self._turns[task] = state or _TurnState()
 
         def finished(done: asyncio.Task) -> None:
-            self._queued_turns.pop(done, None)
+            self._turns.pop(done, None)
             if self._chat_tasks.get(conv_id) is done:
                 self._chat_tasks.pop(conv_id)
 
         task.add_done_callback(finished)
 
-    def _cancel_turn(self, task: asyncio.Task) -> None:
-        # Cancelling before the first instruction bypasses the turn's cleanup.
-        # Have a queued turn enter its cancellation handler before doing work.
-        if task in self._queued_turns:
-            self._queued_turns[task] = True
+    def _cancel_turn(self, task: asyncio.Task) -> bool:
+        state = self._turns.get(task)
+        if state and state.phase == "finishing":
+            # The model has already returned. Finish recording its outcome.
+            return False
+        if state and state.phase in {"queued", "stop_requested"}:
+            # Deliver the committed user echo before Stop, even if the sending
+            # client is stalled. Deletion waits for this same tracked task.
+            state.phase = "stop_requested"
+            if state.acknowledged is not None:
+                state.acknowledged.set()
         elif not task.cancelling():
             task.cancel()
+        return True
 
     async def _cmd_stop(self, connection: ServerConnection, frame: dict) -> dict:
         conv_id = str(frame.get("conversation_id") or "")
@@ -1195,8 +1231,7 @@ class CollieIPCServer(
         stopped = False
         turn_will_handle_stop = task is not None and not task.done()
         if turn_will_handle_stop:
-            self._cancel_turn(task)
-            stopped = True
+            stopped = self._cancel_turn(task)
         cancelled_subagents = 0
         if self._conversation_canceler is not None and conv_id:
             cancelled_subagents = await self._conversation_canceler(conv_id)
@@ -1399,7 +1434,10 @@ class CollieIPCServer(
             raise
 
     async def _launch_claimed_plan_execution(
-        self, plan: dict[str, Any], run: dict[str, Any]
+        self,
+        plan: dict[str, Any],
+        run: dict[str, Any],
+        superseded_checklist: dict[str, Any] | None = None,
     ) -> None:
         conversation_id = str(run["conversation_id"])
         try:
@@ -1411,10 +1449,13 @@ class CollieIPCServer(
                 error_code="task_start_failed",
                 error_message=str(exc)[:1000],
             )
+            await self._publish_superseded_checklist(superseded_checklist)
             await self.broadcast({"type": "run_failed", "run": failed})
             await self._broadcast_task_state(self.db.get_run_task(str(run["id"])))
             raise ValueError("The plan was approved, but its execution couldn't start.") from exc
-        self._track_chat_task(conversation_id, task)
+        self._track_chat_task(
+            conversation_id, task, _TurnState(superseded_checklist=superseded_checklist)
+        )
 
     async def _cmd_approve_plan(self, connection: ServerConnection, frame: dict) -> dict:
         plan_id = str(frame.get("plan_id") or "")
@@ -1438,16 +1479,17 @@ class CollieIPCServer(
                 "created": False,
             }
 
-        existing_task = self._chat_tasks.get(conv_id)
-        if existing_task is not None and not existing_task.done():
+        if self._turn_busy(conv_id):
             raise ValueError("Finish the current turn before executing this plan.")
         claim = self.db.claim_plan_execution(plan_id, version, plan_hash)
         plan = claim["plan"]
         run = claim["run"]
-        await self._publish_superseded_checklist(claim.get("superseded_checklist"))
         if claim["created"]:
-            await self._launch_claimed_plan_execution(plan, run)
+            # Reserve before yielding to any client, including checklist events.
+            await self._launch_claimed_plan_execution(plan, run, claim.get("superseded_checklist"))
             await self.broadcast({"type": "plan_updated", "plan": plan})
+        else:
+            await self._publish_superseded_checklist(claim.get("superseded_checklist"))
         return {"plan": plan, "run": run, "created": bool(claim["created"])}
 
     async def _cmd_change_plan(self, connection: ServerConnection, frame: dict) -> dict:
@@ -1500,8 +1542,7 @@ class CollieIPCServer(
         if not conversation_id or self.db.get_conversation(conversation_id) is None:
             raise ValueError("This plan's conversation no longer exists.")
         self._require_plan_execution_ready()
-        existing_task = self._chat_tasks.get(conversation_id)
-        if existing_task is not None and not existing_task.done():
+        if self._turn_busy(conversation_id):
             raise ValueError("Finish the current turn before retrying this plan.")
 
         retry = self.db.requeue_failed_plan_execution(run_id)
@@ -1630,9 +1671,11 @@ class CollieIPCServer(
                 if raw_mode == "chosen_folders":
                     file_access_scope["roots"] = [str(root) for root in roots]
 
+        if conv_id in self._deleting_conversations:
+            raise ValueError("This conversation is being deleted.")
+
         async def reject_busy_turn() -> bool:
-            active = self._chat_tasks.get(conv_id)
-            if active is None or active.done():
+            if not self._turn_busy(conv_id):
                 return False
             await self._send(
                 connection,
@@ -1862,7 +1905,7 @@ class CollieIPCServer(
         # Reserve the turn before yielding to a slow client. Another connection
         # can stop it, but the model must wait for the user message broadcast.
         task = None
-        message_sent = asyncio.Event()
+        acknowledged = asyncio.Event()
         if not handled and self._chat_runner is not None:
             mode = str(
                 frame.get("execution_mode")
@@ -1880,10 +1923,11 @@ class CollieIPCServer(
                     file_access_scope=file_access_scope,
                     message_metadata=message_metadata,
                     title_request=title_request,
-                    message_sent=message_sent,
                 )
             )
-            self._track_chat_task(conv_id, task)
+            self._track_chat_task(
+                conv_id, task, _TurnState(acknowledged=acknowledged, user_message=user_msg)
+            )
 
         try:
             await self._send(
@@ -1898,13 +1942,14 @@ class CollieIPCServer(
                     },
                 },
             )
-            await self.broadcast({"type": "message", "conversation_id": conv_id, "message": user_msg})
         except BaseException:
             if task is not None:
                 self._cancel_turn(task)
             raise
-        else:
-            message_sent.set()
+        if task is not None:
+            acknowledged.set()
+            return
+        await self.broadcast({"type": "message", "conversation_id": conv_id, "message": user_msg})
 
         if command_result and command_result.get("handled"):
             assistant_msg = self.db.add_message(
@@ -2004,6 +2049,29 @@ class CollieIPCServer(
         except Exception:
             logger.debug("Automatic chat title generation failed")
 
+    def _finish_current_step(
+        self, run_id: str, *, error: str | None = None
+    ) -> dict[str, Any] | None:
+        """Settle the step without yielding before its caller closes the run."""
+        current = self.db.get_current_run_step(run_id)
+        if current is None:
+            return None
+        self.db.update_run_task_step(
+            run_id,
+            str(current["step_key"]),
+            status="failed" if error is not None else "skipped",
+            error_message=error,
+            summary="Stopped by the user." if error is None else None,
+        )
+        return next(
+            (
+                step
+                for step in self.db.list_run_steps(run_id)
+                if step["step_key"] == current["step_key"]
+            ),
+            None,
+        )
+
     async def _finalize_plan_run_task(self, run_id: str) -> dict[str, Any] | None:
         """Finalize a reviewed run from persisted step truth and publish it."""
         task = self.db.get_run_task(run_id)
@@ -2047,29 +2115,16 @@ class CollieIPCServer(
             self.db.transition_run(run_id, "completed")
             await self.broadcast({"type": "run_completed", "run": self.db.get_run(run_id)})
         else:
-            current = self.db.get_current_run_step(run_id)
-            if current is not None:
-                self.db.update_run_task_step(
-                    run_id,
-                    str(current["step_key"]),
-                    status="failed",
-                    error_message="The run ended before this outcome was finished.",
-                )
-                failed_step = next(
-                    (
-                        step
-                        for step in self.db.list_run_steps(run_id)
-                        if step["step_key"] == current["step_key"]
-                    ),
-                    None,
-                )
-                await self._broadcast_run_step(run_id, failed_step)
+            failed_step = self._finish_current_step(
+                run_id, error="The run ended before this outcome was finished."
+            )
             self.db.transition_run(
                 run_id,
                 "failed",
                 error_code="incomplete_plan",
                 error_message="The run ended before every planned outcome was finished.",
             )
+            await self._broadcast_step_update(run_id, failed_step)
             await self.broadcast({"type": "run_failed", "run": self.db.get_run(run_id)})
         task = self.db.get_run_task(run_id)
         await self._broadcast_task_state(task)
@@ -2089,7 +2144,6 @@ class CollieIPCServer(
         file_access_scope: dict[str, Any] | None = None,
         message_metadata: dict[str, Any] | None = None,
         title_request: tuple[str, str] | None = None,
-        message_sent: asyncio.Event | None = None,
     ) -> None:
         streamed = False
         parts: list[str] = []
@@ -2293,14 +2347,19 @@ class CollieIPCServer(
                 if is_material_tool and phase in {"end", "error"}:
                     await finish_material_boundary()
 
+        turn = self._turns.get(asyncio.current_task()) or _TurnState()
         try:
-            task = asyncio.current_task()
-            if self._queued_turns.get(task):
-                # Keep the stop flag through cleanup so repeated stops are harmless.
+            if turn.acknowledged is not None:
+                await turn.acknowledged.wait()
+                await self.broadcast(
+                    {"type": "message", "conversation_id": conv_id, "message": turn.user_message}
+                )
+                turn.user_message = None
+            if turn.superseded_checklist is not None:
+                await self._publish_superseded_checklist(turn.superseded_checklist)
+            if turn.phase == "stop_requested":
                 raise asyncio.CancelledError
-            self._queued_turns.pop(task, None)
-            if message_sent is not None:
-                await message_sent.wait()
+            turn.phase = "running"
             if run_id:
                 self.db.transition_run(run_id, "running")
                 await self.broadcast({"type": "run_started", "run": self.db.get_run(run_id)})
@@ -2337,6 +2396,7 @@ class CollieIPCServer(
                     "to check your API key or sign in again, then retry."
                 )
         except asyncio.CancelledError:
+            turn.phase = "finishing"
             if run_id:
                 self._active_material_runs.pop(run_id, None)
                 run = self.db.get_run(run_id)
@@ -2356,24 +2416,9 @@ class CollieIPCServer(
                     return
             terminal_task: dict[str, Any] | None = None
             if run_id:
-                current = self.db.get_current_run_step(run_id)
-                if current is not None:
-                    self.db.update_run_task_step(
-                        run_id,
-                        str(current["step_key"]),
-                        status="skipped",
-                        summary="Stopped by the user.",
-                    )
-                    skipped_step = next(
-                        (
-                            step
-                            for step in self.db.list_run_steps(run_id)
-                            if step["step_key"] == current["step_key"]
-                        ),
-                        None,
-                    )
-                    await self._broadcast_run_step(run_id, skipped_step)
+                skipped_step = self._finish_current_step(run_id)
                 self.db.transition_run(run_id, "cancelled")
+                await self._broadcast_step_update(run_id, skipped_step)
                 terminal_task = self.db.get_run_task(run_id)
                 await self._broadcast_task_state(terminal_task)
             else:
@@ -2409,6 +2454,7 @@ class CollieIPCServer(
             )
             return
         except Exception as e:
+            turn.phase = "finishing"
             safe_error = _public_error_message(e)
             if run_id:
                 self._active_material_runs.pop(run_id, None)
@@ -2420,29 +2466,14 @@ class CollieIPCServer(
                 if plan_superseded:
                     terminal_task = self.db.get_run_task(run_id)
                 else:
-                    current = self.db.get_current_run_step(run_id)
-                    if current is not None:
-                        self.db.update_run_task_step(
-                            run_id,
-                            str(current["step_key"]),
-                            status="failed",
-                            error_message=safe_error,
-                        )
-                        failed_step = next(
-                            (
-                                step
-                                for step in self.db.list_run_steps(run_id)
-                                if step["step_key"] == current["step_key"]
-                            ),
-                            None,
-                        )
-                        await self._broadcast_run_step(run_id, failed_step)
+                    failed_step = self._finish_current_step(run_id, error=safe_error)
                     self.db.transition_run(
                         run_id,
                         "failed",
                         error_code="chat_turn_failed",
                         error_message=safe_error,
                     )
+                    await self._broadcast_step_update(run_id, failed_step)
                     await self.broadcast({"type": "run_failed", "run": self.db.get_run(run_id)})
                     terminal_task = self.db.get_run_task(run_id)
                     await self._broadcast_task_state(terminal_task)
@@ -2547,6 +2578,7 @@ class CollieIPCServer(
             )
             return
 
+        turn.phase = "finishing"
         if run_id:
             self._active_material_runs.pop(run_id, None)
 

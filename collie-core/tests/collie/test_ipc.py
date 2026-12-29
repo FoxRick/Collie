@@ -1859,7 +1859,11 @@ async def test_busy_chat_rejects_before_acknowledging_or_saving(tmp_path: Path) 
         await _send(ws, type="chat", id="first", conversation_id=cid, content="First")
         await asyncio.wait_for(started.wait(), timeout=2)
         await _send(
-            ws, type="chat", id="second", conversation_id=cid, content="Second",
+            ws,
+            type="chat",
+            id="second",
+            conversation_id=cid,
+            content="Second",
             project_path=str(tmp_path),
         )
         replies = []
@@ -1968,5 +1972,91 @@ async def test_shutdown_unblocks_cancelled_turn_before_draining(
         assert [m["content"] for m in db.get_messages(cid)] == ["First", "Stopped."]
     finally:
         closed.set()
+        await srv.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete", [False, True])
+async def test_late_chat_ack_cannot_reorder_or_replay_messages(
+    tmp_path: Path, delete: bool
+) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Busy")["id"]
+    sending = asyncio.Event()
+    release = asyncio.Event()
+    echoes = []
+
+    class Client:
+        async def send(self, raw):
+            sending.set()
+            await release.wait()
+
+    async def runner(*args, **kwargs):
+        pytest.fail("Cancelled turn reached the model")
+
+    class Server(CollieIPCServer):
+        async def broadcast(self, payload):
+            if payload["type"] == "message":
+                echoes.append((payload["message"]["content"], db.get_conversation(cid) is not None))
+
+    srv = Server(db, chat_runner=runner)
+    frame = {"conversation_id": cid, "id": "first", "content": "First"}
+    submission = asyncio.create_task(srv._cmd_chat(Client(), frame))
+    try:
+        await asyncio.wait_for(sending.wait(), timeout=2)
+        turn = srv._chat_tasks[cid]
+        if delete:
+            await asyncio.wait_for(srv._cmd_delete_conversation(None, frame), timeout=2)
+            assert db.get_conversation(cid) is None
+        else:
+            assert (await srv._cmd_stop(None, frame))["stopped"]
+        await asyncio.wait_for(turn, timeout=2)
+        release.set()
+        await submission
+        assert echoes == [("First", True), ("Stopped.", True)]
+    finally:
+        release.set()
+        await submission
+        await srv.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_deleting_conversation_refuses_turn_until_session_cleanup_finishes(
+    tmp_path: Path,
+) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Deleting")["id"]
+    deleting = asyncio.Event()
+    release = asyncio.Event()
+    replies = []
+    calls = []
+
+    async def delete_session(conversation_id):
+        deleting.set()
+        await release.wait()
+
+    async def runner(content, **kwargs):
+        calls.append(content)
+        return FakeOutbound("Done")
+
+    class Client:
+        async def send(self, raw):
+            replies.append(json.loads(raw)["type"])
+
+    srv = CollieIPCServer(db, chat_runner=runner, conversation_deleter=delete_session)
+    deletion = asyncio.create_task(srv._cmd_delete_conversation(None, {"conversation_id": cid}))
+    try:
+        await asyncio.wait_for(deleting.wait(), timeout=2)
+        frame = {"type": "chat", "id": "race", "conversation_id": cid, "content": "Too late"}
+        await srv._handle_frame(Client(), json.dumps(frame))
+        await asyncio.sleep(0)
+        assert replies == ["error"]
+        assert db.get_messages(cid) == []
+        assert not calls
+    finally:
+        release.set()
+        await deletion
         await srv.stop()
         db.close()

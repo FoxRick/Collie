@@ -434,3 +434,96 @@ async def test_repeated_stop_does_not_interrupt_queued_plan_cleanup(tmp_path: Pa
         release.set()
         await server.stop()
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_claim_reserves_turn_before_publishing_superseded_checklist(tmp_path: Path) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Plan")["id"]
+    plan = _create_plan(db, conversation_id=cid)
+    db.create_task_checklist(
+        conversation_id=cid,
+        goal="Earlier work",
+        steps=[{"key": key, "title": key} for key in ("First", "Second", "Third")],
+    )
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    replies = []
+
+    async def runner(content, **kwargs):
+        calls.append(content)
+        return _Outbound()
+
+    class SlowServer(CollieIPCServer):
+        async def _send(self, connection, payload):
+            replies.append(payload["type"])
+
+        async def broadcast(self, payload):
+            if payload["type"] == "message" and not blocked.is_set():
+                blocked.set()
+                await release.wait()
+
+    server = SlowServer(db, chat_runner=runner)
+    frame = {"plan_id": plan["id"], "version": plan["version"], "plan_hash": plan["plan_hash"]}
+    approval = asyncio.create_task(server._cmd_approve_plan(None, frame))
+    try:
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        await server._cmd_chat(None, {"conversation_id": cid, "content": "Racing chat"})
+        assert replies == ["error"]
+        turn = server._chat_tasks[cid]
+        assert (await server._cmd_stop(None, {"conversation_id": cid}))["stopped"]
+        release.set()
+        claim = await approval
+        await asyncio.wait_for(turn, timeout=2)
+        assert not calls
+        assert db.get_run(claim["run"]["id"])["status"] == "cancelled"
+        assert db.get_active_task(cid) is None
+    finally:
+        release.set()
+        await approval
+        await server.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, True])
+async def test_late_stop_cannot_interrupt_plan_finalization(tmp_path: Path, failure: bool) -> None:
+    db = CollieDB(tmp_path / "collie.db")
+    cid = db.create_conversation("Plan")["id"]
+    plan = _create_plan(db, conversation_id=cid)
+    publishing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def runner(content, *, run_id, **kwargs):
+        db.update_run_task_step(run_id, "one", status="in_progress")
+        if failure:
+            raise ValueError("Synthetic failure")
+        return _Outbound()
+
+    class SlowServer(CollieIPCServer):
+        async def broadcast(self, payload):
+            if payload["type"] == "run_step_updated":
+                publishing.set()
+                await release.wait()
+
+    server = SlowServer(db, chat_runner=runner)
+    frame = {"plan_id": plan["id"], "version": plan["version"], "plan_hash": plan["plan_hash"]}
+    try:
+        claim = await server._cmd_approve_plan(None, frame)
+        turn = server._chat_tasks[cid]
+        await asyncio.wait_for(publishing.wait(), timeout=2)
+        assert db.get_run(claim["run"]["id"])["status"] == "failed"
+        stopped = await server._cmd_stop(None, {"conversation_id": cid})
+        release.set()
+        await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), timeout=2)
+        run = db.get_run(claim["run"]["id"])
+        assert run["status"] == "failed"
+        assert run["error_code"] == ("chat_turn_failed" if failure else "incomplete_plan")
+        assert not stopped["stopped"]
+        assert db.get_active_task(cid) is None
+        assert len(db.get_messages(cid)) == 1
+    finally:
+        release.set()
+        await server.stop()
+        db.close()
