@@ -1,5 +1,5 @@
-const { existsSync, readdirSync } = require('fs')
-const { spawn } = require('child_process')
+const { existsSync, readdirSync, readFileSync } = require('fs')
+const { spawn, spawnSync } = require('child_process')
 const { randomBytes } = require('crypto')
 const net = require('net')
 const { resolve } = require('path')
@@ -37,8 +37,12 @@ const defaultUnpackedResources =
   ['win-unpacked', 'linux-unpacked', 'mac', 'mac-arm64', 'mac-x64', 'mac-universal']
     .map((dir) => resolve(uiRoot, 'dist', dir, 'resources'))
     .find((candidate) => existsSync(candidate)) ?? findMacBundleResources()
+const localNext = process.argv.includes('--next') || process.env.COLLIE_NEXT_VENV === '1'
+const candidateVersion = readFileSync(resolve(repositoryRoot, 'tools', 'nanobot-candidate.txt'), 'utf8')
+  .match(/^nanobot-ai==(\S+)/m)?.[1]
 const resources = process.env.COLLIE_PACKAGED_RESOURCES
   ? resolve(process.env.COLLIE_PACKAGED_RESOURCES)
+  : process.argv.includes('--staged') ? resolve(uiRoot, '.electron-bundle')
   : (defaultUnpackedResources ?? resolve(uiRoot, 'dist', 'win-unpacked', 'resources'))
 const python =
   process.platform === 'win32'
@@ -76,6 +80,12 @@ function assertPortableResources() {
   if (!existsSync(python)) {
     throw new Error(`Packaged Python runtime is missing: ${python}`)
   }
+  const result = spawnSync(python, [
+    '-I', '-B', resolve(repositoryRoot, 'tools', 'build_upstream.py'),
+    '--stage', core, ...(process.env.COLLIE_NEXT_VENV === 'release' ? ['--release'] :
+      localNext ? ['--next'] : [])
+  ], { stdio: 'inherit', windowsHide: true })
+  if (result.status !== 0) throw new Error('Upstream provenance check failed.')
   const leaks = findPortabilityLeaks(core, repositoryRoot)
   if (!leaks.length) return
   const summary = leaks
@@ -152,6 +162,7 @@ function authenticatedPing(url) {
   return new Promise((resolvePing, reject) => {
     const socket = new WebSocket(url, [`collie-${token}`])
     const requestId = 'packaged-smoke-ping'
+    let verifiedEngine = false
     const timeout = setTimeout(() => {
       socket.close()
       reject(new Error('Authenticated packaged-core ping timed out.'))
@@ -177,7 +188,17 @@ function authenticatedPing(url) {
       } catch {
         return
       }
+      if (frame.type === 'ready') {
+        verifiedEngine = frame.protocol === 1 && frame.engine?.source === 'upstream' &&
+          Boolean(candidateVersion) && frame.engine.version === candidateVersion
+        if (!verifiedEngine) fail(new Error('Unexpected candidate engine in authenticated ready.'))
+        return
+      }
       if (frame.id !== requestId) return
+      if (!verifiedEngine) {
+        fail(new Error('Candidate ready metadata was missing before pong.'))
+        return
+      }
       clearTimeout(timeout)
       socket.close()
       if (frame.type === 'ok' && frame.data?.pong === true) resolvePing()
@@ -197,7 +218,14 @@ async function stopChild(child) {
 }
 
 async function main() {
+  Object.assign(process.env, { HOME: smokeHome, USERPROFILE: smokeHome, PYTHONNOUSERSITE: '1' })
+  delete process.env.PYTHONPATH
+  delete process.env.PYTHONHOME
   assertPortableResources()
+  const turn = spawnSync(python, [
+    '-I', '-B', resolve(repositoryRoot, 'tools', 'smoke_desktop_turn.py')
+  ], { cwd: core, stdio: 'inherit', windowsHide: true, timeout: 100000 })
+  if (turn.status !== 0) throw new Error('Packaged offline desktop turn failed.')
   const requestedPort = await freshPort()
   const diagnostics = { stdout: [], stderr: [] }
   const child = spawn(
@@ -208,6 +236,7 @@ async function main() {
       env: {
         ...process.env,
         COLLIE_HOME: smokeHome,
+        COLLIE_ACCOUNT_ID: 'synthetic-packaging-review',
         COLLIE_IPC_TOKEN: token,
         COLLIE_MCP_RUNTIME_ROOT: resolve(resources, 'mcp-runtime'),
         PYTHONDONTWRITEBYTECODE: '1'

@@ -1,4 +1,4 @@
-# Isolated probe only. Regenerate with python tools/check_nanobot_release.py --render VERSION
+# Reviewed desktop dependency. Regenerate with python tools/check_nanobot_release.py --render VERSION
 nanobot-ai==0.5.1 \
     --hash=sha256:b76cfd88f9a3119a12cd25d8f45bf09092afe3a7d42ecf452a70dc278e82eee0 \
     --hash=sha256:c0ed8d93ee3e8165e1f955e1847ba97308f0f46752002b0bd972d40fe252eac6 \

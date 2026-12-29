@@ -60,8 +60,13 @@ jobs:
           cache: pip
           cache-dependency-path: collie-core/pyproject.toml
 
-      - name: Install core with dev extras
-        run: python -m pip install -e ".[dev]"
+      - name: Verify upstream wheel and install test dependencies
+        shell: bash
+        run: |
+          test ! -e nanobot && test ! -e nanobot.py || { echo "::error::Vendored engine shadows upstream"; exit 1; }
+          python -m venv .venv
+          .venv/bin/python -I ../tools/build_upstream.py --install --build
+          python -c "import pathlib,sys; print(pathlib.Path('.venv', 'Scripts' if sys.platform == 'win32' else 'bin').resolve())" >> "$GITHUB_PATH"
 
       - name: Install tkinter for the pet tests (best effort)
         run: |
@@ -69,7 +74,7 @@ jobs:
           sudo apt-get install -y python3-tk || echo "python3-tk unavailable; pet tests will be ignored"
 
       - name: Lint (ruff)
-        run: python -m ruff check nanobot collie_core tests
+        run: python -m ruff check collie_core tests
 
       - name: Test (full backend suite, with the coverage gate)
         run: |
@@ -83,7 +88,7 @@ jobs:
           # Full suite (tests/), not just tests/collie — the coverage floor in
           # pyproject.toml (fail_under = 42) is measured across everything.
           python -m pytest tests -q $PET \
-            --cov=nanobot --cov=collie_core --cov-report=term-missing \
+            --cov=collie_core --cov-report=term-missing \
             --deselect tests/collie/test_services.py::test_credential_store_roundtrip \
             --deselect tests/collie/test_services.py::test_connect_api_key_service \
             --deselect tests/collie/test_services.py::test_connect_oauth_service \
@@ -203,9 +208,10 @@ jobs:
         shell: bash
         working-directory: collie-core
         run: |
+          test ! -e nanobot && test ! -e nanobot.py || { echo "::error::Vendored engine shadows upstream"; exit 1; }
           python -m venv .venv
           if [ "$RUNNER_OS" = "Windows" ]; then PY=".venv/Scripts/python"; else PY=".venv/bin/python"; fi
-          "$PY" -m pip install -e ".[dev]"
+          "$PY" -I ../tools/build_upstream.py --install --production
 
       - name: Core tests (Python 3.12, Windows — full suite, no deselection)
         # The Windows job stages the real supported runtime (CPython 3.12 +
@@ -217,7 +223,10 @@ jobs:
         working-directory: collie-core
         run: |
           set -o pipefail
-          .venv/Scripts/python -m pytest tests -q
+          # Keep pytest and its dependencies out of the production bundle.
+          python -m venv ../.venv-next
+          ../.venv-next/Scripts/python -I ../tools/build_upstream.py --install
+          ../.venv-next/Scripts/python -m pytest tests -q
 
       - name: Write build provenance (requires a clean tree)
         run: npm run provenance:write
@@ -277,6 +286,13 @@ jobs:
         shell: bash
         working-directory: collie-ui
         run: npm run smoke:packaged-core
+
+      # This workflow only creates a draft. Require package integrity now.
+      # The separate promotion review must verify all reports for this digest.
+      - name: Audit nanobot draft package
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: collie-core/.venv/Scripts/python.exe -I -B tools/audit_nanobot_cutover.py --resources collie-ui/dist/win-unpacked/resources --draft-package
 
       - name: Finalize Windows release directory (provenance + SHA256SUMS)
         # The repo's artifact-provenance tooling is Windows-shaped (asserts

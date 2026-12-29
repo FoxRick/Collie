@@ -1,6 +1,7 @@
 """Review PyPI releases without installing anything. Requires packaging."""
 
 import argparse
+import base64
 import json
 import re
 import sys
@@ -48,7 +49,7 @@ def render(version, releases):
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError("Invalid wheel digest")
         lines.append("    --hash=sha256:" + digest)
-    header = "# Isolated probe only. Regenerate with python tools/check_nanobot_release.py --render VERSION\n"
+    header = "# Reviewed desktop dependency. Regenerate with python tools/check_nanobot_release.py --render VERSION\n"
     return header + " \\\n".join(lines) + "\n"
 
 
@@ -64,11 +65,26 @@ def check(pin, releases):
     return version, max(releases)
 
 
+def plan(current, latest, releases, upgrades):
+    targets = ["reviewed"]
+    pin = ""
+    if upgrades and latest > current:
+        if latest.epoch or latest.is_prerelease or latest.local:
+            raise ValueError("Version needs manual review")
+        pin = base64.b64encode(render(latest, releases).encode("ascii")).decode("ascii")
+        targets.append("upgrade")
+    return f"targets={json.dumps(targets)}\npin={pin}\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--render", type=Version, help="Print a proposed replacement pin for review"
     )
+    parser.add_argument(
+        "--output", type=Path, help="Append matrix and pin to GITHUB_OUTPUT"
+    )
+    parser.add_argument("--include-upgrade", action="store_true")
     args = parser.parse_args()
     try:
         with urlopen(INDEX, timeout=20) as response:
@@ -77,6 +93,10 @@ def main():
             sys.stdout.write(render(args.render, releases))
             return 0
         current, latest = check(PIN.read_text(encoding="utf-8"), releases)
+        if args.output:
+            proposal = plan(current, latest, releases, args.include_upgrade)
+            with args.output.open("a", encoding="utf-8") as output:
+                output.write(proposal)
     except (ValueError, KeyError, OSError, TypeError) as exc:
         print(f"Release verification failed: {exc}", file=sys.stderr)
         return 1
