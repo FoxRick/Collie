@@ -144,15 +144,6 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
     return () => window.removeEventListener('pointerdown', onPointerDown)
   }, [])
 
-  const finish = useCallback(async (): Promise<void> => {
-    const result = await collieClient.configure()
-    if (!result.configured) {
-      throw new Error(result.error || "That didn't work. Double-check and try again?")
-    }
-    if (!mountedRef.current) return
-    onDone()
-  }, [onDone])
-
   const cancelOAuth = useCallback((kind: 'chatgpt') => {
     oauthAttemptRef.current += 1
     setBusyOAuth(null)
@@ -173,14 +164,19 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
     try {
       await collieClient.oauthLogin(kind)
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
-      await finish()
+      const result = await collieClient.configure()
+      if (!result.configured) {
+        throw new Error(result.error || "That didn't work. Double-check and try again?")
+      }
+      if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
+      onDone()
     } catch (e) {
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (oauthAttemptRef.current === attempt && mountedRef.current) setBusyOAuth(null)
     }
-  }, [finish])
+  }, [onDone])
 
   const pickProvider = useCallback(
     (value: string) => {

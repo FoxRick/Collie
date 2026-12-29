@@ -119,6 +119,9 @@ beforeEach(() => {
   hooks.client.getProviderCatalogue.mockReset().mockResolvedValue({ providers, snapshot: {}, refresh: {} })
   hooks.client.detectLocalModels.mockReset().mockResolvedValue({ available: false, models: [] })
   hooks.client.detectProviderForKey.mockReset().mockResolvedValue({ detected: false, provider_id: null })
+  hooks.client.oauthLogin.mockReset()
+  hooks.client.cancelOAuthLogin.mockReset()
+  hooks.client.configure.mockReset()
   hooks.configureApiKeyProvider.mockReset()
   Object.defineProperty(window, 'collie', {
     configurable: true,
@@ -406,5 +409,26 @@ describe('WelcomeScreen local-model card', () => {
     })
     expect(container.textContent).toContain('Use a model on this computer')
     expect(container.querySelector<HTMLSelectElement>('select')?.textContent).toContain('llama3.2')
+  })
+
+  it('ignores late configuration after cancelling a ChatGPT sign-in and allows retry', async () => {
+    let complete!: (result: { configured: boolean }) => void
+    hooks.client.oauthLogin.mockResolvedValue(undefined)
+    hooks.client.cancelOAuthLogin.mockResolvedValue(undefined)
+    hooks.client.configure.mockReturnValueOnce(new Promise((resolve) => { complete = resolve }))
+      .mockResolvedValue({ configured: true })
+    const { container, onDone } = renderWelcome()
+    const click = async (label: string): Promise<void> => {
+      const button = [...container.querySelectorAll('button')].find((item) => item.textContent?.includes(label))
+      await act(async () => button!.click())
+    }
+    await click('I have a ChatGPT subscription')
+    expect(hooks.client.configure).toHaveBeenCalledOnce()
+    await click('Cancel sign-in')
+    expect(hooks.client.cancelOAuthLogin).toHaveBeenCalledWith('chatgpt')
+    await act(async () => complete({ configured: true }))
+    expect(onDone).not.toHaveBeenCalled()
+    await click('I have a ChatGPT subscription')
+    expect(onDone).toHaveBeenCalledOnce()
   })
 })

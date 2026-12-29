@@ -130,6 +130,31 @@ describe('desktop account onboarding', () => {
     expect(bridge.client.connect).not.toHaveBeenCalled()
   })
 
+  it('rechecks the engine on retry before offering any model setup', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValue(new Error('Unavailable'))
+    bridge.client.connected = false
+    vi.useFakeTimers()
+    try {
+      await act(async () => root.render(<App />))
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(container.textContent).toContain('Try again')
+      const attempts = bridge.client.getStatus.mock.calls.length
+      await click('Try again')
+      expect(bridge.client.getStatus).toHaveBeenCalledTimes(attempts + 1)
+      expect(container.textContent).not.toContain('Welcome to Collie')
+      bridge.client.connected = true
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(container.textContent).toContain('Try again')
+      bridge.client.getStatus.mockResolvedValue({ configured: false })
+      await click('Try again')
+      expect(container.textContent).toContain('Welcome to Collie')
+    } finally {
+      bridge.client.connected = true
+      vi.useRealTimers()
+    }
+  })
+
   it('shows migration help immediately without exposing raw errors or offering setup', async () => {
     bridge.desktopAccess.mockResolvedValue(true)
     bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
