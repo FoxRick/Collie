@@ -2090,6 +2090,7 @@ button {
 }
 
 .chat-transcript { position: relative; overscroll-behavior: contain; }
+.parallel-hint { margin: 4px 12px 8px; color: var(--muted); font-size: 0.8125rem; }
 .chat-activity { padding: 10px 4px; min-height: 38px; }
 .chat-jump-latest {
   position: sticky;

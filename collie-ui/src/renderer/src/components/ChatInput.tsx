@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   Mic,
   Paperclip,
+  Split,
   Plus,
   ShieldCheck,
   Square,
@@ -443,11 +444,18 @@ export default function ChatInput({
     setCommandIndex(0)
   }, [text])
 
+  const parallel = /^\/parallel(?:\s|$)/i.test(text.trimStart())
   const submit = async (): Promise<void> => {
     if (submittingRef.current) return
     dictationRef.current?.cancel()
     const trimmed = text.trim()
     if (!trimmed && attachments.length === 0) return
+    if (parallel && (steering || attachments.length > 0)) {
+      setAttachmentError(steering
+        ? 'Finish or stop this task before starting parallel helpers.'
+        : 'Remove attachments first. Parallel helpers work with text only.')
+      return
+    }
     if (steering && attachments.length > 0) {
       // Mid-turn steering cannot carry files — never drop them silently.
       setAttachmentError(
@@ -674,6 +682,21 @@ export default function ChatInput({
         >
           <Paperclip size={17} />
         </button>
+        {commandCatalog?.commands?.some(item => item.name === 'parallel') && !steering && (
+          <button
+            type="button"
+            className="composer-tool"
+            title={parallel ? 'Use one agent' : 'Split a goal between parallel agents'}
+            aria-label="Parallel agents"
+            aria-pressed={parallel}
+            disabled={busy || attachments.length > 0 || (!parallel && text.trimStart().startsWith('/'))}
+            onClick={() => chooseCommand(parallel
+              ? text.trimStart().replace(/^\/parallel\s*/i, '')
+              : '/parallel ' + text)}
+          >
+            <Split size={17} />
+          </button>
+        )}
         <textarea
           ref={textareaRef}
           rows={3}
@@ -754,6 +777,12 @@ export default function ChatInput({
           <ArrowUp size={18} strokeWidth={2.4} />
         </button>
       </div>
+      {parallel && (
+        <p className="parallel-hint">
+          Give me one goal to split or separate 2–4 tasks with |. Helpers use only their task and a calculator.
+          I’ll retry failed tasks once and combine the results. Extra model usage applies.
+        </p>
+      )}
       {(attachmentError || voiceError) && (
         <p className="composer-error" role="alert">{attachmentError || voiceError}</p>
       )}

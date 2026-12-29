@@ -118,6 +118,9 @@ schemas; `tests/collie/test_prompt_hashes.py` covers the hash telemetry
   legacy rows, credentials, tools, IPC reads, and the packaged MCP probe. Do
   not add a second UI connection flow or remove that shim before the dedicated
   migration fixtures pass.
+- Desktop `/parallel` batches use the same agent runner with calculator-only tool
+  registries and isolated prompts. Keep cancellation tied to the IPC chat
+  task. Only the joined answer belongs in the conversation.
 - **Subagents (Phase 3)**: `.md` files with YAML frontmatter in
   `~/.collie/workspace/subagents/`, mirrored to SQLite by
   `collie_core/subagents/loader.py`. The `call_subagent` tool spawns the
