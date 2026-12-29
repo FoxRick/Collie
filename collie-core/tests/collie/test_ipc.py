@@ -2025,7 +2025,9 @@ async def test_late_chat_ack_cannot_reorder_or_replay_messages(
 @pytest.mark.asyncio
 async def test_deleting_conversation_refuses_turn_until_session_cleanup_finishes(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
     db = CollieDB(tmp_path / "collie.db")
     cid = db.create_conversation("Deleting")["id"]
     deleting = asyncio.Event()
@@ -2045,10 +2047,17 @@ async def test_deleting_conversation_refuses_turn_until_session_cleanup_finishes
         async def send(self, raw):
             replies.append(json.loads(raw)["type"])
 
-    srv = CollieIPCServer(db, chat_runner=runner, conversation_deleter=delete_session)
+    srv = CollieIPCServer(
+        db,
+        chat_runner=runner,
+        conversation_deleter=delete_session,
+        legacy_oauth_root=tmp_path / "legacy",
+    )
     deletion = asyncio.create_task(srv._cmd_delete_conversation(None, {"conversation_id": cid}))
     try:
         await asyncio.wait_for(deleting.wait(), timeout=2)
+        with pytest.raises(ValueError, match="conversation deletion"):
+            await srv._cmd_clear_all_data(None, {"confirm": True})
         frame = {"type": "chat", "id": "race", "conversation_id": cid, "content": "Too late"}
         await srv._handle_frame(Client(), json.dumps(frame))
         await asyncio.sleep(0)
@@ -2058,5 +2067,77 @@ async def test_deleting_conversation_refuses_turn_until_session_cleanup_finishes
     finally:
         release.set()
         await deletion
+        await srv.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["draining", "clearing_history"])
+async def test_clear_all_blocks_new_chat_until_cleanup_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
+    db = CollieDB(tmp_path / "collie.db")
+    started = asyncio.Event()
+    paused = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    replies = []
+
+    async def pause():
+        paused.set()
+        await release.wait()
+
+    async def clear_history():
+        if phase == "clearing_history":
+            await pause()
+
+    async def runner(content, **kwargs):
+        calls.append(content)
+        if content == "First":
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                if phase == "draining":
+                    await pause()
+        return FakeOutbound("Done")
+
+    class Client:
+        async def send(self, raw):
+            replies.append(json.loads(raw)["type"])
+
+    srv = CollieIPCServer(
+        db,
+        chat_runner=runner,
+        clear_engine_history=clear_history,
+        legacy_oauth_root=tmp_path / "legacy",
+    )
+    await srv._cmd_chat(None, {"content": "First"})
+    await asyncio.wait_for(started.wait(), timeout=2)
+    clear = asyncio.create_task(srv._cmd_clear_all_data(None, {"confirm": True}))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=2)
+        await srv._handle_frame(
+            Client(), json.dumps({"type": "chat", "id": "new", "content": "Race"})
+        )
+        await asyncio.sleep(0)
+        assert (replies, calls) == (["error"], ["First"])
+        with pytest.raises(ValueError, match="clearing"):
+            await srv._cmd_new_conversation(None, {})
+        with pytest.raises(ValueError, match="clearing"):
+            await srv._cmd_delete_conversation(None, {"conversation_id": "other"})
+        with pytest.raises(ValueError, match="clearing"):
+            await srv._cmd_clear_all_data(None, {"confirm": True})
+        release.set()
+        assert (await clear)["cleared"]
+        assert db.list_conversations() == []
+        await srv._cmd_chat(Client(), {"content": "After"})
+        await asyncio.gather(*srv._chat_tasks.values())
+        assert calls == ["First", "After"]
+        assert replies == ["error", "ok"]
+    finally:
+        release.set()
+        await clear
         await srv.stop()
         db.close()

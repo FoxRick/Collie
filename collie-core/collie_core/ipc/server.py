@@ -318,6 +318,7 @@ class CollieIPCServer(
         self._chat_tasks: dict[str, asyncio.Task] = {}
         self._turns: dict[asyncio.Task, _TurnState] = {}
         self._deleting_conversations: set[str] = set()
+        self._clearing_data = False
         self._command_tasks: set[asyncio.Task] = set()
         self._active_material_runs: dict[str, int] = {}
         self._background_tasks: set[asyncio.Task] = set()
@@ -645,6 +646,7 @@ class CollieIPCServer(
     async def _cmd_get_starter_conversation(
         self, connection: ServerConnection, frame: dict
     ) -> dict:
+        self._require_open_profile()
         result = ensure_starter_conversation(
             self.db,
             reuse_conversation_id=str(frame.get("conversation_id") or "") or None,
@@ -670,6 +672,7 @@ class CollieIPCServer(
         return {"text": text}
 
     async def _cmd_new_conversation(self, connection: ServerConnection, frame: dict) -> dict:
+        self._require_open_profile()
         conversation = self.db.create_conversation(str(frame.get("title") or "New chat"))
         self.db.set_conversation_mode(str(conversation["id"]), "execute")
         conversation["execution_mode"] = "execute"
@@ -815,6 +818,7 @@ class CollieIPCServer(
         return {"renamed": True}
 
     async def _cmd_delete_conversation(self, connection: ServerConnection, frame: dict) -> dict:
+        self._require_open_profile()
         conv_id = str(frame["conversation_id"])
         if conv_id in self._deleting_conversations:
             raise ValueError("This conversation is already being deleted.")
@@ -948,6 +952,18 @@ class CollieIPCServer(
         """
         if not frame.get("confirm"):
             raise ValueError("Add confirm=true — this deletes everything I remember!")
+        self._require_open_profile()
+        if self._deleting_conversations:
+            raise ValueError("Please wait for the current conversation deletion to finish.")
+        # Close admission before taking the snapshot. Other clients can send
+        # frames while cancellation drains and while the engine clears history.
+        self._clearing_data = True
+        try:
+            return await self._clear_all_data()
+        finally:
+            self._clearing_data = False
+
+    async def _clear_all_data(self) -> dict:
         active = [task for task in self._chat_tasks.values() if not task.done()]
         for task in active:
             self._cancel_turn(task)
@@ -1193,7 +1209,12 @@ class CollieIPCServer(
         code = str(frame.get("code") or "").strip().upper()
         return {"denied": deny_code(code)}
 
+    def _require_open_profile(self) -> None:
+        if self._clearing_data:
+            raise ValueError("I'm still clearing your data. Please try again in a moment.")
+
     def _turn_busy(self, conv_id: str) -> bool:
+        self._require_open_profile()
         task = self._chat_tasks.get(conv_id)
         return conv_id in self._deleting_conversations or (task is not None and not task.done())
 
@@ -1458,6 +1479,7 @@ class CollieIPCServer(
         )
 
     async def _cmd_approve_plan(self, connection: ServerConnection, frame: dict) -> dict:
+        self._require_open_profile()
         plan_id = str(frame.get("plan_id") or "")
         version = int(frame.get("version") or 0)
         plan_hash = str(frame.get("plan_hash") or "")
@@ -1671,6 +1693,7 @@ class CollieIPCServer(
                 if raw_mode == "chosen_folders":
                     file_access_scope["roots"] = [str(root) for root in roots]
 
+        self._require_open_profile()
         if conv_id in self._deleting_conversations:
             raise ValueError("This conversation is being deleted.")
 
