@@ -6,6 +6,9 @@ import pytest
 
 from collie_core.branching import evidence_message
 from collie_core.db import CollieDB
+from collie_core.permissions.broker import ApprovalBroker
+from collie_core.permissions.evaluator import PermissionEvaluator
+from collie_core.permissions.store import PermissionStore
 from collie_core.ipc.server import CollieIPCServer
 
 
@@ -97,7 +100,10 @@ async def test_admission(source, monkeypatch):
     with pytest.raises(ValueError):
         await server._cmd_branch_conversation(None, frame)
     server._admitting.clear()
-    db.set_setting("permissions.local_write_preset", "deny")
+    with pytest.raises(ValueError, match="requires approval"):
+        await server._cmd_branch_conversation(None, frame)
+    assert len(db.list_conversations()) == 1
+    server.approval_broker = ApprovalBroker(db, PermissionEvaluator(PermissionStore(db), local_write_preset="deny"))
     with pytest.raises(ValueError):
         await server._cmd_branch_conversation(None, frame)
     assert not db.can_branch(db.create_conversation()["id"])
@@ -142,6 +148,11 @@ async def test_admission_holds_until_worker_commits(source, monkeypatch):
     ipc = CollieIPCServer(db)
     monkeypatch.setenv("COLLIE_BRANCHING", "1")
     frame = dict(source_conversation_id=cid, through_message_id=mid, request_id=str(uuid4()))
+    async def allow(event):
+        if event["type"] == "approval_requested":
+            await ipc.approval_broker.resolve(event["approval"]["id"], "allow_once")
+
+    ipc.approval_broker = ApprovalBroker(db, PermissionEvaluator(PermissionStore(db)), allow)
     started, release = threading.Event(), threading.Event()
     copy = db.branch_conversation
 

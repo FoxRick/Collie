@@ -7,6 +7,7 @@ branches work with the flag off. Do not downgrade a database with copies.
 
 Only persisted personal desktop chats created with recorded desktop origin
 qualify. Pre-upgrade chats have no verified origin and stay ineligible.
+The core requests a one-time approval under Ask. Switching back to an ordinary chat restores its saved folder selection.
 Send or clear composer drafts and files before branching. After a lost
 response, **Retry branch** reuses the saved request ID. Check Recents before
 dismissing an unresolved request.

@@ -806,7 +806,7 @@ export class CollieClient {
     copied_count: number
     omitted_count: number
   }> {
-    return this.command('branch_conversation', { ...request })
+    return this.command('branch_conversation', { ...request }, 315_000)
   }
 
   listConversations(): Promise<{ conversations: Conversation[]; branching_enabled?: boolean }> {

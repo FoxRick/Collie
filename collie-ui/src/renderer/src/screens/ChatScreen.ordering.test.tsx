@@ -12,6 +12,8 @@ interface ChatInputProps {
   onStop: () => void
   busy: boolean
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
+  fileAccessScope: { mode: string }
+  onFileAccessScopeChange: (scope: { mode: string }) => void
   onProjectChange: (path: string) => void
   taskProgress?: TaskState | null
 }
@@ -171,6 +173,10 @@ describe('ChatScreen paced assistant completion order', () => {
     await act(async () => click('Open branch'))
     expect(hooks.client.getMessages).toHaveBeenLastCalledWith('copy')
     expect(hooks.client.setFileAccessScope).toHaveBeenCalledWith('copy', { mode: 'selected_folder' })
+    await act(async () => hooks.chatInput().onFileAccessScopeChange({ mode: 'full_file_access' }))
+    expect(hooks.chatInput().fileAccessScope.mode).toBe('full_file_access')
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-other]')!.click())
+    expect(hooks.chatInput().fileAccessScope.mode).toBe('selected_folder')
   })
 
   it('shows another chat approval only after opening its chat', async () => {

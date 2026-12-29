@@ -12,6 +12,16 @@ from collie_core.db_primitives import utc_now
 from nanobot.agent.tools.registry import ToolRegistry
 
 
+def personal_record(row: dict, private: Any) -> bool:
+    return bool(
+        row
+        and not row["id"].startswith(("shared", "temp", "ghost"))
+        and not any(row.get(k) for k in ("temporary", "is_temporary", "shared_session_id"))
+        and row.get("audience", "personal") == "personal"
+        and private in (False, None, "false")
+    )
+
+
 def handoff_tools(source):
     """Use a per-turn registry so sibling chats retain their launch capability."""
     tools = ToolRegistry()
@@ -36,13 +46,7 @@ class CrossSession:
         # Positive authority: desktop persisted personal records only. Shared history
         # lives in its separate store and is never consulted here. Temp IDs must not
         # have a durable conversation row; also reject explicit privacy markers.
-        if (
-            not row
-            or conversation_id.startswith(("shared", "temp"))
-            or any(row.get(k) for k in ("temporary", "is_temporary", "shared_session_id"))
-            or row.get("audience", "personal") != "personal"
-            or self.db.get_setting(f"cross_session.private.{conversation_id}") in (True, "true")
-        ):
+        if not personal_record(row, self.db.get_setting(f"cross_session.private.{conversation_id}")):
             raise ValueError("That chat is not available for cross-chat access.")
         return row
 

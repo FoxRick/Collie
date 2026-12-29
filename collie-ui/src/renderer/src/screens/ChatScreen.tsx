@@ -459,8 +459,8 @@ export default function ChatScreen({
     const conversation = conversations.find((item) => item.id === activeId)
     if (activeId && !conversation) return
     appliedModeForRef.current = activeId
+    setFileAccessScope(conversation?.branch ? { mode: 'selected_folder' } : loadFileAccessScope())
     if (conversation?.branch && activeId) {
-      setFileAccessScope({ mode: 'selected_folder' })
       rememberProject('')
       void collieClient.setFileAccessScope(activeId, { mode: 'selected_folder' }).catch(() => undefined)
     }

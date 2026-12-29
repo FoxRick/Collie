@@ -30,7 +30,9 @@ TOO_LARGE = "This chat is too long to copy. Choose an earlier reply."
 
 
 def _personal(conn, cid):
-    if not cid or cid.startswith(("temp", "ghost", "shared", "handoff-")):
+    from collie_core.cross_session import personal_record
+
+    if not cid or cid.startswith("handoff-"):
         return None
     row = conn.execute(
         "SELECT * FROM conversations WHERE id=? AND desktop_origin=1 AND archived=0",
@@ -38,6 +40,7 @@ def _personal(conn, cid):
     ).fetchone()
     if not row:
         return None
+    private = None
     for key, raw in conn.execute(
         "SELECT key,value FROM settings WHERE key IN (?,?) OR key LIKE 'messengers.%.conversation_id'",
         (f"cross_session.private.{cid}", f"cross_session.child.{cid}"),
@@ -46,11 +49,13 @@ def _personal(conn, cid):
             value = json.loads(raw)
         except (ValueError, TypeError):
             value = raw
-        if (key.startswith("messengers.") and value == cid) or (
-            key.startswith("cross_session.") and value not in (False, None, "false")
+        if key.startswith("cross_session.private."):
+            private = value
+        elif (key.startswith("messengers.") and value == cid) or (
+            key.startswith("cross_session.child.") and value not in (False, None, "false")
         ):
             return None
-    return dict(row)
+    return dict(row) if personal_record(dict(row), private) else None
 
 
 def _anchor(conn, cid, mid):

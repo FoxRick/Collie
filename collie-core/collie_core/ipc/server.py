@@ -362,6 +362,7 @@ class CollieIPCServer(
             list(self._chat_tasks.values())
             + list(self._background_tasks)
             + list(self._command_tasks)
+            + [pending[2] for pending in self._branching.values()]
         )
         oauth_tasks = list(self._oauth_worker_tasks)
         self._chat_tasks.clear()
@@ -525,6 +526,7 @@ class CollieIPCServer(
                 except (TypeError, ValueError):
                     pass
                 if kind in {
+                    "branch_conversation",
                     "browser_action",
                     "computer_action",
                     "native_control",
@@ -680,9 +682,8 @@ class CollieIPCServer(
         return conversation
 
     async def _cmd_branch_conversation(self, connection: ServerConnection, frame: dict) -> dict:
-        from collie_core.permissions.evaluator import PermissionEvaluator
+        from collie_core.permissions.broker import PermissionDeniedError
         from collie_core.permissions.models import Effect, ExecutionContext, PermissionRequest, Risk
-        from collie_core.permissions.store import PermissionStore
 
         fields = {"source_conversation_id", "through_message_id", "request_id"}
         if (
@@ -705,31 +706,32 @@ class CollieIPCServer(
             or (self._subagents_running and self._subagents_running(cid))
         ):
             raise ValueError("Finish the current work and approvals first.")
-        # The desktop confirmation is the one-time gesture for ASK. Never override DENY.
-        policy = (
-            self.approval_broker.evaluator
-            if self.approval_broker
-            else PermissionEvaluator(
-                PermissionStore(self.db),
-                local_write_preset=self.db.get_setting("permissions.local_write_preset", "ask"),
-                review_gate_provider=self.db.get_conversation_review_gate,
-            )
-        )
-        decision = policy.evaluate(
-            ExecutionContext(conversation_id=cid, origin="desktop"),
-            PermissionRequest(
-                "conversation.branch",
-                cid,
-                Risk.LOCAL_WRITE,
-                "Save a separate local copy of this chat",
+        broker = self.approval_broker
+        if broker is None:
+            raise ValueError("Branch creation requires approval.")
+
+        async def approve_and_copy():
+            context = ExecutionContext(conversation_id=cid, origin="desktop")
+            permission = PermissionRequest(
+                "conversation.branch", cid, Risk.LOCAL_WRITE,
+                "Save a separate local copy of this chat through the selected reply",
                 reversible=True,
-            ),
-        )
-        if decision.effect == Effect.DENY:
-            raise ValueError(decision.reason)
-        task = asyncio.create_task(
-            asyncio.to_thread(self.db.branch_conversation, cid, anchor, request)
-        )
+                redacted_parameters={"through_message_id": anchor},
+            )
+            try:
+                await broker.authorize_request(context, permission, request)
+            except PermissionDeniedError as exc:
+                raise ValueError(str(exc)) from exc
+            if broker.evaluator.evaluate(context, permission).effect == Effect.DENY:
+                raise ValueError("Branch creation is no longer allowed.")
+            write = asyncio.create_task(asyncio.to_thread(self.db.branch_conversation, cid, anchor, request))
+            try:
+                return await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write  # The SQLite worker must finish before shutdown closes the database.
+                raise
+
+        task = asyncio.create_task(approve_and_copy())
         self._branching[cid] = (anchor, request, task)
         task.add_done_callback(lambda _: self._branching.pop(cid, None))
         return await asyncio.shield(task)
