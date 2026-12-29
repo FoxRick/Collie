@@ -316,6 +316,7 @@ class CollieIPCServer(
         self._clients: set[ServerConnection] = set()
         self._server: Any = None
         self._chat_tasks: dict[str, asyncio.Task] = {}
+        self._chat_commands: dict[asyncio.Task, str] = {}
         self._turns: dict[asyncio.Task, _TurnState] = {}
         self._deleting_conversations: set[str] = set()
         self._clearing_data = False
@@ -361,6 +362,7 @@ class CollieIPCServer(
             await self.computer_service.close()
         tasks = (
             list(self._chat_tasks.values())
+            + list(self._chat_commands)
             + list(self._background_tasks)
             + list(self._command_tasks)
         )
@@ -831,10 +833,7 @@ class CollieIPCServer(
     async def _delete_conversation(self, conv_id: str) -> dict:
         # Cancel any in-flight turn first: a running task keeps inserting into
         # a deleted conversation (FK violation + ghost replies).
-        task = self._chat_tasks.get(conv_id)
-        if task is not None and not task.done():
-            self._cancel_turn(task)
-            await asyncio.gather(task, return_exceptions=True)
+        await self._drain_chat_work(conv_id)
         if self._conversation_canceler is not None:
             try:
                 await self._conversation_canceler(conv_id)
@@ -963,13 +962,26 @@ class CollieIPCServer(
         finally:
             self._clearing_data = False
 
-    async def _clear_all_data(self) -> dict:
-        active = [task for task in self._chat_tasks.values() if not task.done()]
+    async def _drain_chat_work(self, conv_id: str | None = None) -> None:
+        # Commands can overlap a turn and one another. Cancel the entire
+        # snapshot before yielding so no approval can start a new write.
+        active = [
+            task
+            for owner, task in self._chat_tasks.items()
+            if (conv_id is None or owner == conv_id) and not task.done()
+        ]
+        active.extend(
+            task
+            for task, owner in self._chat_commands.items()
+            if (conv_id is None or owner == conv_id) and not task.done()
+        )
         for task in active:
             self._cancel_turn(task)
         if active:
             await asyncio.gather(*active, return_exceptions=True)
 
+    async def _clear_all_data(self) -> dict:
+        await self._drain_chat_work()
         committed = False
 
         def clear_desktop():
@@ -1230,6 +1242,10 @@ class CollieIPCServer(
                 self._chat_tasks.pop(conv_id)
 
         task.add_done_callback(finished)
+
+    def _track_chat_command(self, conv_id: str, task: asyncio.Task) -> None:
+        self._chat_commands[task] = conv_id
+        task.add_done_callback(self._chat_commands.pop)
 
     def _cancel_turn(self, task: asyncio.Task) -> bool:
         state = self._turns.get(task)
@@ -1577,8 +1593,15 @@ class CollieIPCServer(
     async def _cmd_resolve_approval(self, connection: ServerConnection, frame: dict) -> dict:
         if self.approval_broker is None:
             raise ValueError("approvals are not available")
+        self._require_open_profile()
+        approval_id = str(frame.get("approval_id") or "")
+        if self._deleting_conversations and any(
+            row["id"] == approval_id and row["conversation_id"] in self._deleting_conversations
+            for row in self.db.list_pending_approvals()
+        ):
+            raise ValueError("This conversation is being deleted.")
         approval = await self.approval_broker.resolve(
-            str(frame.get("approval_id") or ""),
+            approval_id,
             str(frame.get("resolution") or ""),
             scope_type=str(frame.get("scope_type") or "") or None,
             scope_value=str(frame.get("scope_value") or "") or None,
@@ -1759,6 +1782,13 @@ class CollieIPCServer(
             if project_path and conversation.get("project_path") != project_path:
                 self.db.set_conversation_project(conv_id, project_path)
 
+        def conversation_closed() -> bool:
+            return (
+                self._clearing_data
+                or conv_id in self._deleting_conversations
+                or self.db.get_conversation(conv_id) is None
+            )
+
         command_result: dict[str, Any] | None = None
         agent_content = content
         message_metadata: dict[str, Any] | None = None
@@ -1782,41 +1812,65 @@ class CollieIPCServer(
             user_msg = self.db.add_message(
                 conv_id, "user", content, attachments=attachment_meta or None
             )
-            await self._send(
-                connection,
-                {
-                    "type": "ok",
-                    "id": frame.get("id"),
-                    "data": {
-                        "conversation_id": conv_id,
-                        "message": user_msg,
-                        "command_handled": False,
-                    },
-                },
-            )
-            await self.broadcast(
-                {"type": "message", "conversation_id": conv_id, "message": user_msg}
-            )
+            # Register before the first send. Another client can clear or
+            # delete the conversation while this acknowledgement is blocked.
+            acknowledged = asyncio.Event()
             task = asyncio.create_task(
                 self._run_approval_command_task(
                     conv_id,
+                    acknowledged=acknowledged,
+                    user_message=user_msg,
                     content=content,
                     session_key=session_key,
                     origin=command_origin,
                     execution_mode=execution_mode,
                 )
             )
-            self._command_tasks.add(task)
-            task.add_done_callback(self._command_tasks.discard)
+            self._track_chat_command(conv_id, task)
+            try:
+                await self._send(
+                    connection,
+                    {
+                        "type": "ok",
+                        "id": frame.get("id"),
+                        "data": {
+                            "conversation_id": conv_id,
+                            "message": user_msg,
+                            "command_handled": False,
+                        },
+                    },
+                )
+            except BaseException:
+                task.cancel()
+                raise
+            acknowledged.set()
             return
         if self._command_runner is not None and not raw_attachments:
-            command_result = await self._command_runner(
-                content,
-                session_key=session_key,
-                origin=command_origin,
-                conversation_id=conv_id,
-                execution_mode=execution_mode,
-            )
+
+            async def run_command() -> dict[str, Any] | None:
+                return await self._command_runner(
+                    content,
+                    session_key=session_key,
+                    origin=command_origin,
+                    conversation_id=conv_id,
+                    execution_mode=execution_mode,
+                )
+
+            if content.startswith("/"):
+                # /compact and other inline commands can suspend. Cancel their
+                # work independently of the socket's receive loop.
+                task = asyncio.create_task(run_command())
+                self._track_chat_command(conv_id, task)
+                try:
+                    command_result = await task
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    raise ValueError("This chat was closed before the command finished.") from None
+                if conversation_closed():
+                    raise ValueError("This chat was closed before the command finished.")
+            else:
+                command_result = await run_command()
             if command_result and command_result.get("new_conversation"):
                 conversation = self.db.create_conversation(
                     title="New chat",
@@ -1846,6 +1900,8 @@ class CollieIPCServer(
                         },
                     },
                 )
+                if conversation_closed():
+                    return
                 await self.broadcast(
                     {
                         "type": "message",
@@ -1853,6 +1909,8 @@ class CollieIPCServer(
                         "message": user_echo,
                     }
                 )
+                if conversation_closed():
+                    return
                 await self.broadcast(
                     {
                         "type": "message",
@@ -1972,9 +2030,13 @@ class CollieIPCServer(
         if task is not None:
             acknowledged.set()
             return
+        if conversation_closed():
+            return
         await self.broadcast({"type": "message", "conversation_id": conv_id, "message": user_msg})
 
         if command_result and command_result.get("handled"):
+            if conversation_closed():
+                return
             assistant_msg = self.db.add_message(
                 conv_id,
                 "assistant",
@@ -2005,6 +2067,8 @@ class CollieIPCServer(
         self,
         conv_id: str,
         *,
+        acknowledged: asyncio.Event,
+        user_message: dict[str, Any],
         content: str,
         session_key: str,
         origin: str,
@@ -2019,6 +2083,10 @@ class CollieIPCServer(
         if self._command_runner is None:
             return
         try:
+            await acknowledged.wait()
+            await self.broadcast(
+                {"type": "message", "conversation_id": conv_id, "message": user_message}
+            )
             result = await self._command_runner(
                 content,
                 session_key=session_key,

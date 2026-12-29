@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -827,6 +828,226 @@ async def test_model_approval_resolves_on_same_socket(tmp_path: Path) -> None:
             for e in server_broadcasts
         )
     finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["clear", "delete"])
+@pytest.mark.parametrize("phase", ["ack", "broadcast", "approval", "approved"])
+async def test_cleanup_retires_model_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: str, phase: str
+) -> None:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
+    db = CollieDB(tmp_path / "collie.db")
+    conv_id = db.create_conversation()["id"]
+    db.set_conversation_mode(conv_id, "execute")
+    paused = asyncio.Event()
+    release = asyncio.Event()
+    requested = asyncio.Event()
+    replies = []
+
+    async def broadcast(event):
+        if event["type"] == "approval_requested":
+            requested.set()
+        if event["type"] == "message":
+            if phase == "broadcast":
+                paused.set()
+                await release.wait()
+            replies.append(event["message"]["role"])
+
+    broker = ApprovalBroker(
+        db, PermissionEvaluator(PermissionStore(db), local_write_preset="ask"), broadcast
+    )
+
+    async def authorize(context, params):
+        await broker.authorize(
+            context, SimpleNamespace(name="set_model", id=""), SetModelTool.create(None), params
+        )
+
+    async def switch(name):
+        if phase == "approved":
+            paused.set()
+            await release.wait()
+        db.set_active_model(name)
+        return {"switched": True, "model": name}
+
+    class Client:
+        async def send(self, raw):
+            if phase == "ack":
+                paused.set()
+                await release.wait()
+
+    controller = _model_controller(tmp_path, switcher=switch, authorizer=authorize)
+    server = CollieIPCServer(
+        db,
+        command_runner=controller.execute,
+        command_requires_approval=controller.requires_approval,
+        legacy_oauth_root=tmp_path / "legacy",
+    )
+    server.approval_broker = broker
+    server.broadcast = broadcast
+    submit = asyncio.create_task(
+        server._cmd_chat(Client(), {"content": "/model m2", "conversation_id": conv_id})
+    )
+    try:
+        if phase in {"approval", "approved"}:
+            await asyncio.wait_for(requested.wait(), 2)
+            approval_id = db.list_pending_approvals()[0]["id"]
+            if phase == "approved":
+                await broker.resolve(approval_id, "allow_once")
+        if phase != "approval":
+            await asyncio.wait_for(paused.wait(), 2)
+
+        cleanup_task = asyncio.create_task(
+            server._cmd_clear_all_data(None, {"confirm": True})
+            if cleanup == "clear"
+            else server._cmd_delete_conversation(None, {"conversation_id": conv_id})
+        )
+        if phase == "approval":
+            # Race the drain itself, before cancellation reaches the broker.
+            await asyncio.sleep(0)
+            with pytest.raises(ValueError, match="clearing|being deleted"):
+                await server._cmd_resolve_approval(
+                    None, {"approval_id": approval_id, "resolution": "allow_once"}
+                )
+        result = await asyncio.wait_for(cleanup_task, 2)
+        assert result["cleared" if cleanup == "clear" else "deleted"]
+        release.set()
+        await submit
+        await asyncio.sleep(0)
+        assert not server._chat_commands
+        assert not broker._pending
+        assert not db.list_pending_approvals()
+        assert db.get_setting("provider.model") is None
+        assert db.get_conversation(conv_id) is None
+        assert replies == ([] if phase in {"ack", "broadcast"} else ["user"])
+        if phase == "approval":
+            with pytest.raises(ValueError, match="no longer pending"):
+                await server._cmd_resolve_approval(
+                    None, {"approval_id": approval_id, "resolution": "allow_once"}
+                )
+    finally:
+        release.set()
+        await submit
+        await server.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["command", "ack"])
+async def test_delete_retires_inline_command_without_closing_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
+    db = CollieDB(tmp_path / "collie.db")
+    conv_id = db.create_conversation()["id"]
+    paused = asyncio.Event()
+    release = asyncio.Event()
+    frames = []
+    completed = []
+
+    async def command(content, **kwargs):
+        if phase == "command":
+            paused.set()
+            await release.wait()
+        completed.append(content)
+        return {"handled": True, "content": "Done"}
+
+    class Client:
+        async def send(self, raw):
+            frames.append(json.loads(raw))
+            if phase == "ack":
+                paused.set()
+                await release.wait()
+
+    server = CollieIPCServer(db, command_runner=command)
+    server.broadcast = AsyncMock()
+    client = Client()
+    submit = asyncio.create_task(
+        server._handle_frame(
+            client,
+            json.dumps(
+                {"type": "chat", "id": "one", "content": "/compact", "conversation_id": conv_id}
+            ),
+        )
+    )
+    try:
+        await asyncio.wait_for(paused.wait(), 2)
+        await server._cmd_delete_conversation(None, {"conversation_id": conv_id})
+        release.set()
+        await submit
+        assert completed == ([] if phase == "command" else ["/compact"])
+        assert [frame["type"] for frame in frames] == (["error"] if phase == "command" else ["ok"])
+        server.broadcast.assert_not_awaited()
+        await server._handle_frame(client, json.dumps({"type": "ping", "id": "two"}))
+        assert frames[-1]["data"]["pong"]
+    finally:
+        release.set()
+        await submit
+        await server.stop()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_twice", [False, True])
+async def test_clear_waits_for_model_write_already_in_worker_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_twice: bool
+) -> None:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
+    db = CollieDB(tmp_path / "collie.db")
+    runtime = CollieRuntime(port=0, db=db)
+    started = asyncio.Event()
+    written = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    persist = db.set_active_model
+    clear_all = db.clear_all
+    events = []
+
+    def blocked_write(name):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(3)
+        persist(name)
+        events.append("write")
+        loop.call_soon_threadsafe(written.set)
+
+    def record_clear():
+        events.append("clear")
+        clear_all()
+
+    async def approved(context, params):
+        pass
+
+    monkeypatch.setattr(db, "set_active_model", blocked_write)
+    monkeypatch.setattr(db, "clear_all", record_clear)
+    controller = _model_controller(tmp_path, switcher=runtime._switch_model, authorizer=approved)
+    server = CollieIPCServer(
+        db,
+        command_runner=controller.execute,
+        command_requires_approval=controller.requires_approval,
+        legacy_oauth_root=tmp_path / "legacy",
+    )
+    try:
+        await server._cmd_chat(None, {"content": "/model m2"})
+        await asyncio.wait_for(started.wait(), 2)
+        clear = asyncio.create_task(server._cmd_clear_all_data(None, {"confirm": True}))
+        # Let Clear All cancel the command and the command handle cancellation.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        if cancel_twice:
+            # The owning task can also be cancelled during shutdown.
+            command = next(iter(server._chat_commands))
+            command.cancel()
+            await asyncio.sleep(0)
+            assert not command.done()
+        release.set()
+        assert (await clear)["cleared"]
+        await asyncio.wait_for(written.wait(), 2)
+        assert events == ["write", "clear"]
+        assert db.get_setting("provider.model") is None
+    finally:
+        release.set()
+        await server.stop()
         db.close()
 
 

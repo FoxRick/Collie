@@ -1563,7 +1563,17 @@ class CollieRuntime:
                     "unchanged": True,
                     "applied": True,
                 }
-            await asyncio.to_thread(self.db.set_active_model, name)
+            # Cancelling to_thread cannot stop a SQLite write already in
+            # progress. Keep the lock and the owning command alive through
+            # persistence and live apply, so Clear All can safely drain it.
+            write = asyncio.create_task(asyncio.to_thread(self.db.set_active_model, name))
+            cancelled = False
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    cancelled = True
+            write.result()
             applied = False
             loop = self.loop
             if loop is not None:
@@ -1578,6 +1588,8 @@ class CollieRuntime:
                             "Live model switch failed; the new model will apply "
                             "on the next loop rebuild"
                         )
+            if cancelled:
+                raise asyncio.CancelledError
             return {
                 "switched": True,
                 "model": name,
