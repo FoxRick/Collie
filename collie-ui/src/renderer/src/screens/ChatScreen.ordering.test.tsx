@@ -62,8 +62,11 @@ const hooks = vi.hoisted(() => {
 
 vi.mock('../lib/ipc', () => ({ collieClient: hooks.client }))
 vi.mock('../components/Sidebar', () => ({
-  default: ({ onTemporaryChat }: { onTemporaryChat: () => void }) => (
-    <button data-temporary onClick={onTemporaryChat} />
+  default: ({ onTemporaryChat, onSelect }: { onTemporaryChat: () => void; onSelect: (id: string) => void }) => (
+    <>
+      <button data-temporary onClick={onTemporaryChat} />
+      <button data-existing onClick={() => onSelect(conversationId)} />
+    </>
   )
 }))
 vi.mock('../components/TemporaryChat', () => ({
@@ -153,6 +156,9 @@ describe('ChatScreen paced assistant completion order', () => {
       root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
       await Promise.resolve()
     })
+    // Live events belong to a selected chat. They cannot select one on a blank view.
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-existing]')!.click())
+    hooks.client.getMessages.mockClear()
   })
 
   afterEach(() => {
@@ -365,6 +371,7 @@ describe('ChatScreen paced assistant completion order', () => {
   })
 
   it('sends an explicit selected-folder scope for General Chat', async () => {
+    act(() => hooks.chatInput().onProjectChange(''))
     await act(async () => {
       hooks.chatInput().onSend('Hello', [])
       await Promise.resolve()

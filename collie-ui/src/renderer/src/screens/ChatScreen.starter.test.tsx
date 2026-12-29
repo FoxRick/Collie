@@ -192,6 +192,8 @@ describe('ChatScreen starter-conversation opening', () => {
       root.render(<ChatScreen activeView="chat" onNavigate={navigate} onRedoOnboarding={vi.fn()} />)
     })
     const conversation = { ...starterConversation, id: 'fresh-chat', title: 'New chat' }
+    hooks.client.chat.mockResolvedValueOnce({ conversation_id: conversation.id })
+    await act(async () => hooks.input().onSend('Hello', []))
     hooks.client.listConversations.mockResolvedValue({ conversations: [conversation] })
     await act(async () => hooks.listener()({
       type: 'message', conversation_id: conversation.id,
@@ -281,6 +283,50 @@ describe('ChatScreen starter-conversation opening', () => {
     })
     await act(async () => { expect(await hooks.input().onSend('First message', [])).toBe(true) })
     expect(window.collie.setDesktopMenu).toHaveBeenLastCalledWith({ conversations: [], activeId: 'c-1' })
+  })
+
+  it.each(['before', 'after'])('ignores the old chat echo %s acknowledgement on a new blank chat', async (order) => {
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+    })
+    await act(async () => desktopAction?.({ type: 'open-chat', conversationId: 'A' }))
+    let acknowledge!: () => void
+    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
+      acknowledge = () => resolve({ conversation_id: 'A' })
+    }))
+    let accepted!: Promise<boolean>
+    act(() => { accepted = hooks.input().onSend('Old request', []) })
+    await act(async () => desktopAction?.({ type: 'new-chat' }))
+    const echo = () => hooks.listener()({ type: 'message', conversation_id: 'A', message: {
+      id: 'sent', conversation_id: 'A', role: 'user', content: 'Old request', created_at: starterConversation.created_at
+    } })
+    if (order === 'before') await act(async () => echo())
+    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    if (order === 'after') await act(async () => echo())
+    expect(container.querySelector('h1')?.textContent).toBe('New conversation')
+    expect(container.textContent).not.toContain('Old request')
+  })
+
+  it('only adopts the acknowledged first chat with its own early echo', async () => {
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+    })
+    let acknowledge!: () => void
+    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
+      acknowledge = () => resolve({ conversation_id: 'fresh' })
+    }))
+    let accepted!: Promise<boolean>
+    act(() => { accepted = hooks.input().onSend('First message', []) })
+    for (const id of ['background', 'fresh']) {
+      await act(async () => hooks.listener()({ type: 'message', conversation_id: id, message: {
+        id, conversation_id: id, role: 'user', content: id === 'fresh' ? 'First message' : 'Unrelated',
+        created_at: starterConversation.created_at
+      } }))
+      expect(container.textContent).not.toContain('Unrelated')
+    }
+    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    expect(window.collie.setDesktopMenu).toHaveBeenLastCalledWith({ conversations: [], activeId: 'fresh' })
+    expect(container.textContent).toContain('First message')
   })
 
   it.each(['send', 'command', 'failed send', 'failed steer'])(

@@ -196,6 +196,7 @@ export default function ChatScreen({
   /** A manual close of the panel is respected for the rest of this chat. */
   const thingsManuallyClosedRef = useRef(false)
   const activeIdRef = useRef<string | null>(null)
+  const firstEchoes = useRef<CollieMessage[] | null>(null)
   const streamRef = useRef('')
   const streamDisplayRef = useRef('')
   const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -296,6 +297,7 @@ export default function ChatScreen({
 
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null, sourceId?: string) => {
     const token = ++loadTokenRef.current
+    firstEchoes.current = null
     if (!id || id !== activeIdRef.current) setMessages([])
     setActiveId(id)
     setSkillOffer(null)
@@ -595,13 +597,9 @@ export default function ChatScreen({
             }
           }
           if (!current) {
-            // First message of a fresh chat: adopt the new conversation.
-            // Only the user's own echo may adopt a blank view — background
-            // assistant traffic (automations, messengers) must not hijack it.
-            if (msg.role === 'user') {
-              setActiveId(msg.conversation_id)
-              setMessages([msg])
-            }
+            // Broadcasts also include other chats. Only the send receipt can
+            // identify which echoes belong to this new conversation.
+            firstEchoes.current?.push(msg)
           } else if (msg.conversation_id === current && msg.role !== 'assistant') {
             setMessages((prev) => {
               const existing = prev.findIndex((item) => item.id === msg.id)
@@ -847,6 +845,8 @@ export default function ChatScreen({
       streamDisplayRef.current = ''
       setStreamText('')
       setStreaming(true)
+      const echoes: CollieMessage[] | null = conversationId ? null : []
+      firstEchoes.current = echoes
       try {
         const { conversation_id, command_handled } = await collieClient.chat(
           conversationId,
@@ -860,7 +860,13 @@ export default function ChatScreen({
           if (command_handled) {
             await openConversation(conversation_id)
           } else {
+            activeIdRef.current = conversation_id
             setActiveId(conversation_id)
+            if (echoes) {
+              const own = echoes.filter(msg => msg.conversation_id === conversation_id)
+              setMessages(own)
+              if (own.some(msg => msg.role === 'assistant')) setStreaming(false)
+            }
           }
         }
         if (command_handled) void refreshCommandCatalog()
@@ -884,6 +890,8 @@ export default function ChatScreen({
           pet_animation: 'concerned'
         })
         return false
+      } finally {
+        if (firstEchoes.current === echoes) firstEchoes.current = null
       }
     },
     [
