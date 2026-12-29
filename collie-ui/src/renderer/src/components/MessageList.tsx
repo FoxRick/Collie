@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CollieMessage } from '../lib/ipc'
 import { useT } from '../lib/i18n'
 import MessageBubble from './MessageBubble'
@@ -13,66 +13,106 @@ interface Props {
 }
 
 // Long conversations render in windows so the DOM stays light (Step 49).
-const WINDOW_SIZE = 100
+const WINDOW_SIZE = 40
 
 function MessageList({ messages, streamText, streaming = false, activityLabel, cardPreview }: Props): React.JSX.Element {
   const endRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const jumpRequested = useRef(false)
   const shouldFollowRef = useRef(true)
-  const [visibleCount, setVisibleCount] = useState(WINDOW_SIZE)
-  const [following, setFollowing] = useState(true)
-  const lastId = messages.length > 0 ? messages[messages.length - 1].id : ''
+  // A null start tracks the live tail. An explicit start stays put as
+  // messages arrive, even when the reader is on the very first page.
+  const [page, setPage] = useState<{ start: number; target?: string } | null>(null)
+  const latest = Math.max(0, messages.length - WINDOW_SIZE)
+  const start = Math.min(page?.start ?? latest, latest)
+  const end = Math.min(messages.length, start + WINDOW_SIZE)
+  const hasNewer = end < messages.length
   const t = useT()
+
+  function goTo(start: number, target: string): void {
+    shouldFollowRef.current = false
+    setPage({ start: Math.min(latest, Math.max(0, start)), target })
+  }
+
+  useLayoutEffect(() => {
+    if (jumpRequested.current) {
+      jumpRequested.current = false
+      scrollRef.current?.focus({ preventScroll: true })
+      endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+      return
+    }
+    if (!page?.target) return
+    const target = document.getElementById(`source-${page.target}`)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'center' })
+  }, [page])
 
   useLayoutEffect(() => {
     if (shouldFollowRef.current) {
       endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
     }
-  }, [lastId, messages, streamText, streaming, cardPreview])
+  }, [messages, streamText, streaming, cardPreview])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const showSource = (event: Event): void => {
       const id = (event as CustomEvent<string>).detail
       const index = messages.findIndex((message) => message.id === id)
       if (index < 0) return
-      shouldFollowRef.current = false
-      setFollowing(false)
-      setVisibleCount((count) => Math.max(count, messages.length - index))
-      window.setTimeout(() => document.getElementById(`source-${id}`)?.scrollIntoView({ block: 'center' }), 0)
+      goTo(index - Math.floor(WINDOW_SIZE / 2), id)
     }
     window.addEventListener('collie-source-message', showSource)
     return () => window.removeEventListener('collie-source-message', showSource)
   }, [messages])
 
-  const visibleStream = stableMarkdownStreamText(visibleStreamText(streamText))
-  const hidden = Math.max(0, messages.length - visibleCount)
-  const visible = hidden > 0 ? messages.slice(hidden) : messages
+  const visibleStream = hasNewer ? '' : stableMarkdownStreamText(visibleStreamText(streamText))
+  // Retain only cards the reader interacted with. Their component state
+  // includes pending requests, local checkmarks and one-time undo handles.
+  // ChatScreen keys this list by conversation, so nothing survives a switch.
+  const [usedCards, setUsedCards] = useState<Set<string>>(() => new Set())
+  const rows = useMemo(() => {
+    const visible = messages.slice(start, end)
+    if (!usedCards.size) return visible
+    const hidden = messages.filter((msg, i) =>
+      (i < start || i >= end) && msg.card_type && usedCards.has(msg.id))
+    return visible.concat(hidden)
+  }, [messages, start, end, usedCards])
+
+  function retainCard(id: string): void {
+    setUsedCards(current => current.has(id) ? current : new Set(current).add(id))
+  }
+
+  function pause(): void {
+    shouldFollowRef.current = false
+    setPage(current => current ?? { start })
+  }
 
   return (
     <div
       ref={scrollRef}
-      className="chat-transcript flex-1 overflow-y-auto px-4 py-4"
+      className="chat-transcript flex-1 overflow-y-auto px-4 pt-4"
+      role="region"
       tabIndex={0}
       aria-label="Chat history"
       onWheel={(event) => {
         // Pause before the next text paint, not after its resulting scroll event.
         if (event.deltaY < 0) {
-          shouldFollowRef.current = false
-          setFollowing(false)
+          pause()
         }
       }}
       onKeyDown={(event) => {
         if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) {
-          shouldFollowRef.current = false
-          setFollowing(false)
+          pause()
         }
       }}
       onScroll={() => {
         const element = scrollRef.current
         if (!element) return
-        shouldFollowRef.current =
-          element.scrollHeight - element.scrollTop - element.clientHeight <= 1
-        setFollowing(shouldFollowRef.current)
+        if (hasNewer || element.scrollHeight - element.scrollTop - element.clientHeight > 1) {
+          pause()
+        } else {
+          shouldFollowRef.current = true
+          setPage(null)
+        }
       }}
     >
       <div
@@ -81,17 +121,24 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
         aria-live="polite"
         aria-label="Conversation"
       >
-        {hidden > 0 && (
+        {start > 0 && (
           <button
-            onClick={() => setVisibleCount((count) => count + WINDOW_SIZE)}
+            type="button"
+            onClick={() => goTo(start - WINDOW_SIZE, messages[start - 1].id)}
             className="mx-auto rounded-full border px-4 py-1.5 text-xs font-medium"
             style={{ borderColor: 'var(--collie-border)', color: 'var(--collie-text-muted)' }}
           >
-            {t('chat.digUp', { count: Math.min(hidden, WINDOW_SIZE), hidden })}
+            {t('chat.digUp', { count: Math.min(start, WINDOW_SIZE), hidden: start })}
           </button>
         )}
-        {visible.map((msg) => (
-          <div key={msg.id} id={`source-${msg.id}`}><MessageBubble
+        {rows.map((msg, index) => (
+          <div
+            key={msg.id}
+            hidden={index >= end - start}
+            tabIndex={-1}
+            id={index < end - start ? `source-${msg.id}` : undefined}
+            onClickCapture={msg.card_type ? () => retainCard(msg.id) : undefined}
+          ><MessageBubble
             role={msg.role}
             content={msg.content}
             cardType={msg.card_type}
@@ -100,7 +147,13 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
             taskState={msg.task_state}
           /></div>
         ))}
-        {(visibleStream || cardPreview) && (
+        {hasNewer && (
+          <button type="button" className="mx-auto rounded-full border px-4 py-1.5 text-xs font-medium"
+            onClick={() => goTo(end, messages[end].id)}>
+            {t('chat.newer', { count: Math.min(messages.length - end, WINDOW_SIZE) })}
+          </button>
+        )}
+        {!hasNewer && (visibleStream || cardPreview) && (
           <MessageBubble
             role="assistant"
             content={visibleStream}
@@ -110,19 +163,20 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
             cardData={cardPreview?.card_data ?? null}
           />
         )}
-        {streaming && !visibleStream && (
+        {!hasNewer && streaming && !visibleStream && (
           <div className="chat-activity collie-thinking" role="status">
             <span className="collie-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
             <span>{activityLabel || t('chat.thinking')}</span>
           </div>
         )}
-        <div ref={endRef} />
+        {/* Keep bottom spacing inside the scroll target so following reaches the true bottom. */}
+        <div ref={endRef} className="h-4" />
       </div>
-      {!following && (
+      {page && (
         <button type="button" className="chat-jump-latest" onClick={() => {
           shouldFollowRef.current = true
-          setFollowing(true)
-          endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
+          jumpRequested.current = true
+          setPage(null)
         }}>↓ Jump to latest</button>
       )}
     </div>

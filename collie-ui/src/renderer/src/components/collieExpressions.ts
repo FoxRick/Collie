@@ -68,8 +68,16 @@ export function earTwitchAt(time: number): number {
 }
 
 /** One finished mouth frame + one eye patch. No whole-head crossfade. */
-export function drawExpression(ctx: CanvasRenderingContext2D, images: HTMLImageElement[], pose: ExpressionPose, reducedMotion = false): void {
+export function drawExpression(ctx: CanvasRenderingContext2D, images: HTMLImageElement[], pose: ExpressionPose, reducedMotion = false, previousFrame = -1): number {
   const index = Math.max(0, Math.min(48, Math.round(pose.mouth * 48)))
+  const twitch = reducedMotion || pose.lids > .9 ? 0 : earTwitchAt(pose.time)
+  const ear = Math.max(0, Math.min(32, Math.round((pose.ears + twitch + .7) / 1.85 * 32)))
+  const lids = Math.max(pose.lids, reducedMotion ? 0 : blinkAt(pose.time))
+  const eye = Math.max(0, Math.min(32, Math.round(lids * 32)))
+  // These atlas indices completely specify a still. A moving paw has
+  // continuous rotation, and must invalidate the next still as well.
+  const frame = pose.paw > .001 ? -1 : (index * 33 + ear) * 33 + eye
+  if (frame >= 0 && frame === previousFrame) return frame
   const sx = index % 7 * 256, sy = Math.floor(index / 7) * 256
   ctx.clearRect(0, 0, 384, 384)
   ctx.save()
@@ -82,11 +90,7 @@ export function drawExpression(ctx: CanvasRenderingContext2D, images: HTMLImageE
   ctx.drawImage(images[0], sx, sy + 79, 256, 163 / 1.5, 0, 118.5, 384, 163)
   ctx.drawImage(images[0], sx, sy + 280 / 1.5, 256, 104 / 1.5, 0, 280, 384, 130)
   // An inverse-sampled top strip meets the fixed face at exactly y=120.
-  const twitch = reducedMotion || pose.lids > .9 ? 0 : earTwitchAt(pose.time)
-  const ear = Math.max(0, Math.min(32, Math.round((pose.ears + twitch + .7) / 1.85 * 32)))
   ctx.drawImage(images[3], ear % 11 * 256, Math.floor(ear / 11) * 80, 256, 80, 0, 0, 384, 120)
-  const lids = Math.max(pose.lids, reducedMotion ? 0 : blinkAt(pose.time))
-  const eye = Math.max(0, Math.min(32, Math.round(lids * 32)))
   if (eye > 0) ctx.drawImage(images[1], eye % 11 * 156, Math.floor(eye / 11) * 74, 156, 74, 77, 126, 156, 74)
   if (pose.paw > .001) {
     ctx.save()
@@ -97,4 +101,5 @@ export function drawExpression(ctx: CanvasRenderingContext2D, images: HTMLImageE
     ctx.restore()
   }
   ctx.restore()
+  return frame
 }

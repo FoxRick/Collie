@@ -10,7 +10,16 @@ import { profileRecoveryMessage } from '../../shared/recovery'
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
 
 // The account gate and model setup can render before the chat workspace loads.
-const ChatScreen = lazy(() => import('./screens/ChatScreen'))
+const ChatScreen = lazy(() => import('./screens/ChatScreen').catch(() => ({
+  default: () => (
+    <main className="grid h-full place-content-center gap-3 text-center">
+      <p role="alert">Collie couldn’t load chat. Reload to try again.</p>
+      <button type="button" className="secondary-button" onClick={() => window.location.reload()}>
+        Reload Collie
+      </button>
+    </main>
+  )
+})))
 
 export type Screen = BootScreen
 
