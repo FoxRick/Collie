@@ -212,8 +212,25 @@ async def test_invalid_plan_stops_before_workers(desktop):
     d = desktop
     d.model.chat_with_retry = AsyncMock(return_value=LLMResponse('["same", "same"]'))
     await (await d.submit("/parallel make an outline"))
-    assert d.model.chat_with_retry.await_count == 1
+    assert d.model.chat_with_retry.await_count == 2
     assert any("couldn't split" in e.get("message", {}).get("content", "") for e in d.events)
+
+
+async def test_repaired_plan_keeps_original_goal(desktop):
+    d = desktop
+    d.model.chat_with_retry = AsyncMock(
+        side_effect=[
+            LLMResponse("malformed"),
+            LLMResponse('["first","second"]'),
+            LLMResponse("one"),
+            LLMResponse("two"),
+            LLMResponse("both"),
+        ]
+    )
+    await (await d.submit("/parallel two lines only"))
+    calls = d.model.chat_with_retry.await_args_list
+    assert len(calls) == 5
+    assert json.loads(calls[-1].kwargs["messages"][1]["content"])["goal"] == "two lines only"
 
 
 async def test_calculator_round_trip(desktop):
