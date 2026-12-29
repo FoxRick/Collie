@@ -26,6 +26,7 @@ const hooks = vi.hoisted(() => {
     listCommands: vi.fn(),
     listPendingApprovals: vi.fn(),
     getMessages: vi.fn(),
+    listThings: vi.fn().mockResolvedValue({ things: [] }),
     getActiveTask: vi.fn(),
     chat: vi.fn(),
     steerConversation: vi.fn(),
@@ -73,7 +74,7 @@ vi.mock('./SkillsScreen', () => ({ default: () => null }))
 vi.mock('./RoutinesScreen', () => ({ default: () => null }))
 vi.mock('./ConnectorsScreen', () => ({ default: () => null }))
 vi.mock('../components/MessageList', () => ({
-  default: () => <ol />
+  default: ({ messages }: { messages: { content: string }[] }) => <ol>{messages.map(m => m.content)}</ol>
 }))
 
 import ChatScreen from './ChatScreen'
@@ -128,8 +129,8 @@ describe('ChatScreen starter-conversation opening', () => {
   })
 
   afterEach(() => {
-    setEngine('waiting')
     act(() => root.unmount())
+    setEngine('waiting')
   })
 
   it('opens the starter conversation (seeded greeting) right after connect', async () => {
@@ -210,6 +211,26 @@ describe('ChatScreen starter-conversation opening', () => {
     })
     expect(window.collie.setDesktopMenu).not.toHaveBeenCalled()
     expect(hooks.client.listConversations).not.toHaveBeenCalled()
+  })
+
+  it('explains a failed history load without disclosing the error or erasing earlier messages on retry', async () => {
+    hooks.client.getMessages
+      .mockResolvedValueOnce({ messages: [{ content: 'Previous history' }] })
+      .mockRejectedValueOnce(new Error('Internal details'))
+      .mockResolvedValueOnce({ messages: [{ content: 'Refreshed history' }] })
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+    })
+    const select = (): void => desktopAction?.({ type: 'open-chat', conversationId: 'a' })
+    await act(async () => select())
+    expect(container.textContent).toContain('Previous history')
+    await act(async () => select())
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Select it again')
+    expect(container.textContent).not.toContain('Internal details')
+    expect(container.textContent).toContain('Previous history')
+    await act(async () => select())
+    expect(container.textContent).toContain('Refreshed history')
+    expect(container.textContent).not.toContain('Select it again')
   })
 
   it('limits the tray list to the ten most recent sidebar conversations', async () => {

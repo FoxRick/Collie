@@ -296,7 +296,7 @@ export default function ChatScreen({
 
   const openConversation = useCallback(async (id: string | null, projectPath?: string | null, sourceId?: string) => {
     const token = ++loadTokenRef.current
-    if (id !== activeIdRef.current) setMessages([])
+    if (!id || id !== activeIdRef.current) setMessages([])
     setActiveId(id)
     setSkillOffer(null)
     setStreamText('')
@@ -316,10 +316,7 @@ export default function ChatScreen({
     streamDisplayRef.current = ''
     stopStreamReveal()
     if (projectPath !== undefined) rememberProject(projectPath || '')
-    if (!id) {
-      if (token === loadTokenRef.current) setMessages([])
-      return
-    }
+    if (!id) return
     try {
       const { messages } = await collieClient.getMessages(id)
       // A slow load must never overwrite a conversation switched to meanwhile.
@@ -337,7 +334,9 @@ export default function ChatScreen({
           .catch(() => undefined)
       }
     } catch {
-      if (token === loadTokenRef.current) setMessages([])
+      if (token === loadTokenRef.current) {
+        setErrorText('Collie could not load this chat. Select it again to retry.')
+      }
     }
   }, [hydrateActiveTask, rememberProject, stopStreamReveal])
 
@@ -1224,7 +1223,7 @@ export default function ChatScreen({
           <div className="mx-4 mb-2 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
             style={{ borderColor: 'var(--collie-snoot)' }}>
             <CollieFace size={16} />
-            <span>{errorText}</span>
+            <span role="alert">{errorText}</span>
             {providerRecovery && <button type="button" className="shrink-0 rounded border px-3 py-1" onClick={() => { setErrorText(''); setProviderRecovery(false); onNavigate('settings') }}>Open provider settings</button>}
           </div>
         )}
