@@ -1,8 +1,8 @@
 # Collie Next · Upgrade nanobot without maintaining a permanent fork
 
-**Status** Local branch `codex/nanobot-next` from `6749d5b` now runs
+**Status** The 0.8 release branch from `6749d5b` runs
 [upstream 0.5.1](https://github.com/HKUDS/nanobot/releases/tag/v0.5.1) by default.
-Main, installed profiles and hosted services remain unchanged. The
+The packaged app uses normal account verification. The
 [cutover review](nanobot-cutover-review.md) separates draft packaging from approval for real accounts.
 
 ## Implementation and handoff

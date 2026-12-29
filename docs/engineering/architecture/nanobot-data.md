@@ -6,8 +6,10 @@ verifies the reviewed pin and schema 7. A new storage line requires explicit
 adapter review. Once writers are admitted, a downgrade can lose new chats
 and is refused. Keep both generations together for forward recovery.
 
-The host acquires the profile lock and checks the account before opening the
-databases. Deletion records the affected session identities before mutation.
+The host acquires the profile lock and checks ownership before initializing
+the desktop databases. It snapshots released history before changing the
+desktop schema. Interrupted turns become history and never resume tool calls.
+Deletion records the affected session identities before mutation.
 Startup finishes interrupted deletions and invalidates obsolete backups.
 Clear-all stops writers and checks the desktop transaction on restart. External
 credentials and media cleanup are separate operations. Verify their results

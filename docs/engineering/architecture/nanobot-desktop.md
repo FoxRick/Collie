@@ -6,10 +6,11 @@ testing are required before promotion.
 
 ## Preview and pilot
 
-The default Next build opens a signed-out preview in its own Electron
-directory. Development and packaged previews have different roots. Keep
-`ISOLATE_NEXT_BY_DEFAULT` in `src/main/preview-profile.ts` enabled during QA.
-The preview cannot sign in, contact production services or install an update.
+Packaged 0.8 builds normally open the installed profile after account
+verification. Development uses a separate signed-out preview by default.
+To exercise the packaged app without opening an installed profile, always set
+`COLLIE_PREVIEW_ROOT` to a fresh absolute directory before launching.
+This preview cannot sign in, contact production services or install an update.
 
 Only use the following **after approving an online test** with a test account.
 From `collie-ui`, in a fresh PowerShell session, choose a new directory for
@@ -25,7 +26,7 @@ The pilot requires normal account verification. It enables network activity
 for sign-in and requested services. Use disposable credentials. Keep updates,
 metrics and background collaboration disabled. A new pilot tests first use.
 Use the synthetic restart fixtures to test recovery with the same identity.
-Do not install a Next setup executable over the current app.
+Do not install an unverified draft over the current app.
 
 ## 1. Keep the desktop contract stable
 
