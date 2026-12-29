@@ -1,8 +1,18 @@
 # Upstream nanobot storage migration
 
-**Status** Proposed for the next desktop release. The read-only preflight and
-synthetic tests are available. Conversion, backup and rollback are still planned.
-Keep the existing installer and profiles on the current engine until all gates pass.
+**Status** The local converter, backup, recovery and session owner are implemented.
+Use synthetic profiles until the packaged recovery rehearsal passes. Startup
+verifies the reviewed pin and schema 7. A new storage line requires explicit
+adapter review. Once writers are admitted, a downgrade can lose new chats
+and is refused. Keep both generations together for forward recovery.
+
+The host acquires the profile lock and checks the account before opening the
+databases. Deletion records the affected session identities before mutation.
+Startup finishes interrupted deletions and invalidates obsolete backups.
+Clear-all stops writers and checks the desktop transaction on restart. External
+credentials and media cleanup are separate operations. Verify their results
+before reporting a full erase. Exercise `tools/test_nanobot_profile.py` and
+`tests/collie/test_engine_profile_runtime.py` before changing this sequence.
 
 ## Ownership and compatibility
 
@@ -16,9 +26,9 @@ network tools, scheduled work and automatic updates in the migration helper.
 | Data | Source and destination | Invariant |
 |---|---|---|
 | Desktop timeline | [collie.db](../../../collie-core/collie_core/db.py) remains Collie-owned | Retain conversation IDs, archive flags, branches, message IDs, cards, settings, usage and review state. Never synthesize another timeline from engine messages. |
-| Engine history | [workspace/sessions/*.jsonl](../../../collie-core/nanobot/session/manager.py) to an isolated SQLite generation | One verified engine history per eligible key. Counts in the two layers can differ after compaction, tool calls or UI-only cards. Compare each layer with its own baseline. |
+| Engine history | [legacy workspace JSONL files](../../../collie-core/collie_core/engine/migration.py) to an isolated SQLite generation | One verified engine history per eligible key. Counts in the two layers can differ after compaction, tool calls or UI-only cards. Compare each layer with its own baseline. |
 | Identity | [desktop keys](../../../collie-core/collie_core/session_identity.py) and [messenger mappings](../../../collie-core/collie_core/messengers/manager.py) | Preserve `collie:<conversation_id>` and exact messenger keys including threads. Resolve the full key set before deleting a mirror. Never collapse a many-to-one mapping. |
-| Auxiliary state | Workspace memory, skills, profile, uploads, attachment references, job identities and review history | Preserve account ownership and references. [Dream](../../../collie-core/collie_core/memory/dream.py) prunes by sessions path today. Test SQLite-aware pruning and cursor continuity before enabling it. |
+| Auxiliary state | Workspace memory, skills, profile, uploads, attachment references, job identities and review history | Preserve account ownership and references. [Dream](../../../collie-core/collie_core/memory/dream.py) uses the engine session adapter. Test SQLite-aware pruning and cursor continuity before enabling it. |
 | Private state | [Temporary chat](../../product/features/temporary-chat.md) and [shared private runs](shared-sessions.md) | Never import `ghost:` or `shared-private:` sessions. Treat persisted private keys as a privacy failure and halt before backup. Scope shared archives to the owning account. |
 
 The [0.5.1 release](https://github.com/HKUDS/nanobot/releases/tag/v0.5.1)

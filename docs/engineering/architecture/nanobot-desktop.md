@@ -1,8 +1,31 @@
 # Desktop integration for interchangeable nanobot releases
 
-**Status** The first slice parses optional engine information. The remaining
-steps are proposed for the next desktop version. Existing UI behavior stays
-available while the backend is being ported.
+**Status** The local desktop consumes authenticated capability metadata and
+resets it across core lifetimes. Interactive sign-in and packaged upgrade
+testing are required before promotion.
+
+## Preview and pilot
+
+The default Next build opens a signed-out preview in its own Electron
+directory. Development and packaged previews have different roots. Keep
+`ISOLATE_NEXT_BY_DEFAULT` in `src/main/preview-profile.ts` enabled during QA.
+The preview cannot sign in, contact production services or install an update.
+
+Only use the following **after approving an online test** with a test account.
+From `collie-ui`, in a fresh PowerShell session, choose a new directory for
+each pilot launch. The app refuses to reuse an existing pilot root.
+
+```powershell
+$env:COLLIE_PREVIEW_ROOT = Join-Path $env:TEMP "collie-pilot-$([guid]::NewGuid())"
+$env:COLLIE_AUTHENTICATED_PILOT = "1"
+& ".\dist\win-unpacked\Collie.exe"
+```
+
+The pilot requires normal account verification. It enables network activity
+for sign-in and requested services. Use disposable credentials. Keep updates,
+metrics and background collaboration disabled. A new pilot tests first use.
+Use the synthetic restart fixtures to test recovery with the same identity.
+Do not install a Next setup executable over the current app.
 
 ## 1. Keep the desktop contract stable
 
@@ -15,9 +38,9 @@ This example shows the optional extension.
   "protocol": 1,
   "phrase": "Ready",
   "engine": {
-    "source": "vendored",
-    "version": "0.2.2",
-    "capabilities": ["temporary_chat", "skills", "subagents"]
+    "source": "upstream",
+    "version": "0.5.1",
+    "capabilities": ["temporary_chat", "skills", "subagents", "routines"]
   }
 }
 ```

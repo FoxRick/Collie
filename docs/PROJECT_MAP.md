@@ -70,9 +70,9 @@ are not part of this public source tree.
     edits. Wired into `SubagentLoader`, `ProfileStore`, IPC `write_file`
     (workspace artifacts), Dream, and Gardener applies.
   - `collie_core/memory/dream.py` — `run_dream()`: bounded, read-only
-    consolidation of nanobot's long-term `memory/MEMORY.md` (vendored
-    Dream machinery: cursor, prompt builder, session pruning); versioned
-    as `memory_dream`, undoable in Settings → Memory.
+    consolidation of nanobot's long-term `memory/MEMORY.md` through
+    `collie_core/engine/memory.py`. Approved changes are versioned as
+    `memory_dream` and undoable in Settings → Memory.
   - `collie_core/gardener/` — the self-improvement loop:
     `evidence.py` (read-only telemetry queries: repeated tool failures,
     repeated workflows, stopped turns, memory bloat), `propose.py`
@@ -86,10 +86,13 @@ are not part of this public source tree.
     self-review". Review cards (`gardener_suggestion`) render in chat with
     Approve/Dismiss/Undo.
 
-- `collie_core/engine/` assembles the active agent loop and describes its desktop
-  capabilities. See the [migration plan](engineering/architecture/nanobot-upstream-migration.md).
-- `nanobot/` contains the adapted upstream engine. Changes should remain
-  surgical and preserve third-party attribution.
+- `collie_core/engine/` adapts the installed `nanobot-ai` wheel pinned in
+  [pyproject.toml](../collie-core/pyproject.toml). `desktop.py` assembles the loop,
+  `governance.py` gates tool execution, `turns.py` translates chat turns, and
+  `metadata.py` reports capabilities. `profile.py`, `migration.py` and
+  `sessions.py` manage startup, legacy history conversion and engine sessions.
+  See the [core guide](../collie-core/README.md) and
+  [migration plan](engineering/architecture/nanobot-upstream-migration.md).
 - **IPC surface** (architecture: `docs/engineering/architecture/ipc-command-modules.md`):
   `collie_core/ipc/server.py` owns the connection, the frame dispatch and the
   shared server state, and `collie_core/ipc/commands/` holds the `_cmd_<kind>`
@@ -108,7 +111,8 @@ are not part of this public source tree.
 
 ### Temporary desktop chat
 
-`collie_core/temporary_chat.py` owns memory-only session routing;
+`collie_core/temporary_chat.py` coordinates memory-only turns with
+`collie_core/engine/sessions.py` for private session routing;
 `collie_core/ipc/commands/temporary_chat.py` owns the connection-scoped
 `temporary_*` IPC family. Runtime injects its session manager
 into the existing engine. Ghost sessions never become conversation rows or

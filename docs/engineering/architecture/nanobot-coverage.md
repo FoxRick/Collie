@@ -1,9 +1,13 @@
 # Nanobot adoption and feature parity
 
-**Status** Proposed acceptance checklist for the next Collie desktop release.
+**Status** Local integration and promotion checklist for the next Collie desktop release.
 Baseline `6749d5b`, candidate `nanobot-ai==0.5.1`. Each row is pending
 verification against the packaged candidate. An upstream release note
 establishes availability upstream only.
+
+### Current desktop limits
+
+Delivery requires fresh approval and supports the current desktop chat or paired private Telegram. The adapter limits local attachments to ten files and 10 MiB total. Group sends and remote attachment URLs are unavailable. Web extraction via Jina requires explicit opt-in. Image generation needs a configured provider with a supported credential path. Ambient Codex CLI credentials remain disabled. A new channel, CLI command, WebUI surface or write-capable tool needs a desktop integration decision. Default registry changes never grant authority.
 
 ## 1. Establish the adapter contract
 

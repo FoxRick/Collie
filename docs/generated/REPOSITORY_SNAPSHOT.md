@@ -11,11 +11,11 @@
 
 ## Source inventory
 
-- Core Python files: **610**
-- Core Python test files: **269**
-- Desktop TypeScript/TSX files: **238**
-- Desktop test files: **91**
-- Active Markdown docs: **59**
+- Core Python files: **315**
+- Core Python test files: **119**
+- Desktop TypeScript/TSX files: **243**
+- Desktop test files: **93**
+- Active Markdown docs: **60**
 - Archived Markdown docs: **0**
 
 ## Collie-owned core module groups

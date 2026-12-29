@@ -1,11 +1,56 @@
 # Collie Next · Upgrade nanobot without maintaining a permanent fork
 
-**Status** Implementation started on 29 December 2026. Local development branch
-`codex/nanobot-next`, based on `origin/main` at `6749d5b`. Desktop still uses
-the adapted 0.2.2 engine. [Upstream 0.5.1](https://github.com/HKUDS/nanobot/releases/tag/v0.5.1)
-is an isolated candidate. No installer, user profile or hosted service has
-switched. Keep the existing desktop name, app ID and update channel until a
-release decision. This roadmap supersedes the initial performance proposal.
+**Status** Local branch `codex/nanobot-next` from `6749d5b` now runs
+[upstream 0.5.1](https://github.com/HKUDS/nanobot/releases/tag/v0.5.1) by default.
+Main, installed profiles and hosted services remain unchanged. The
+[cutover review](nanobot-cutover-review.md) separates draft packaging from approval for real accounts.
+
+## Implementation and handoff
+
+| Step | Local implementation | What to verify before promotion |
+|---|---|---|
+| 1. Engine | `pyproject.toml` and `tools/nanobot-candidate.txt` pin one distribution. The last embedded engine and its supplier tests are in Git at `e3cd838`. | Rebuild from the platform lock. Compare loaded modules, hashes, notices and staged source. |
+| 2. Runtime | `engine/desktop.py`, `turns.py`, `providers.py` and `lifecycle.py` adapt direct messages, streaming, cancellation, retries and usage. | Exercise authenticated sign-in, switch, refresh, failure and reconnect with disposable credentials. |
+| 3. Tools | `governance.py` authorizes an explicit registry. Host tools retain file, device, connector and child policy. | Check denied and revoked operations leave zero external effects. Check all newly discovered upstream defaults before exposing them. |
+| 4. Storage | `profile.py`, `migration.py`, `privacy.py` and `sessions.py` bind the account and own the transition to SQLite. | Rehearse restore on an offline copy. After accepting writes, recover forward. Never point an older build at the active profile. |
+| 5. Connections | `connectors.py`, `message_tool.py` and `outbound.py` integrate MCP and delivery. | Test a disposable server, rejected requests, token changes, Phone pairing, disconnection and duplicate sends. |
+| 6. Desktop | Electron validates the engine handshake. Renderer controls follow the current connection. | Check preview isolation, saved settings, missing capabilities, reconnect and a clean upgrade. |
+| 7. Long-running work | Skills, Dream, Gardener, goal continuation and scheduled tasks keep Collie policy. | Check cancellation, wake, time zones, private history and restart with no duplicate scheduled work. |
+| 8. Upgrades | Weekly discovery tests the current and proposed pins on Windows and Linux. Opt-in draft creation uses `NANOBOT_DRAFT_UPGRADES`. | Review the diff, regenerate the production lock, build offline and obtain fresh evidence. Never merge by version alone. |
+| 9. Review | `tools/audit_nanobot_cutover.py` records a Windows package digest. | Attach the twelve reports to that digest, require full audit success, then pilot before changing channels. |
+
+### Local build sequence on Windows
+
+Run from this worktree in PowerShell with Python 3.12, Git, Node and the UI dependencies installed.
+Use fresh virtual environments. Build from a clean commit for accurate provenance.
+
+```powershell
+python -m venv .venv-next
+$py = ".venv-next/Scripts/python.exe"
+& $py -I tools/build_upstream.py --install --build
+& $py -I tools/test_nanobot_upgrade_desktop.py
+& $py -I tools/test_nanobot_profile.py
+& $py -I tools/test_nanobot_migration.py
+& $py tools/check_engine_boundary.py
+Push-Location collie-core
+../.venv-next/Scripts/python.exe -m pytest tests -q
+Pop-Location
+python -m venv .venv-next/release
+.venv-next/release/Scripts/python.exe -I tools/build_upstream.py --install --production
+$env:COLLIE_NEXT_VENV = "release"
+Push-Location collie-ui
+npm.cmd run typecheck
+npm.cmd run build
+npm.cmd run provenance:write
+npm.cmd run stage:core
+npm.cmd run smoke:packaged-core -- --staged
+node_modules/.bin/electron-builder.cmd --win --dir --publish never
+npm.cmd run smoke:packaged-core
+Pop-Location
+& $py -I -B tools/audit_nanobot_cutover.py --resources collie-ui/dist/win-unpacked/resources --draft-package
+```
+
+Stop on any failed command. The last command verifies the draft only. Promotion requires the full evidence audit.
 
 ## What success means
 
@@ -26,7 +71,7 @@ Read the implementation checklists alongside the steps below.
 - [Data and recovery](nanobot-data.md) covers the two stores, private history,
   offline conversion, deletion and downgrade boundaries.
 
-## 1. Establish an independent baseline · started
+## 1. Establish an independent baseline
 
 1. Keep the original checkout on main. Use `git worktree list`, verify the
    current branch with `git status -sb` before edits, and keep dependencies in
@@ -40,12 +85,12 @@ Read the implementation checklists alongside the steps below.
    `2e1abce9f61f8e930da7510b3256920eac80637d`. Compare the fork to its
    verified ancestor before assuming every 0.2.2 behavior is stock.
 3. **Implemented** [Import check](../../../tools/check_engine_boundary.py)
-   compares file and symbol pairs against a shrinking baseline in CI. Loop
-   extraction removed four of 183 initial pairs. Run `python tools/check_engine_boundary.py --inventory`
-   to assign remaining imports, then `--prune` after moving callers. A new
+   compares file and symbol pairs against an empty baseline in CI. All 183
+   initial pairs were removed. Run `python tools/check_engine_boundary.py --inventory`
+   to identify unexpected dependencies. A new
    dependency outside the adapter requires design review. Review computed
    imports, startup scripts and template paths separately.
-4. **Implemented** [Vendored assembly](../../../collie-core/collie_core/engine/vendored.py)
+4. **Implemented** [Desktop assembly](../../../collie-core/collie_core/engine/desktop.py)
    owns construction, tool loading, approval wiring, skills and hooks. Record
    the existing runtime's actual transcripts and side effects as synthetic
    regression fixtures. Keep headless and desktop on the same production path.
@@ -53,7 +98,7 @@ Read the implementation checklists alongside the steps below.
 **Exit** Current behavior reproducible in tests, a feature owner and test for
 every engine consumer, no untracked imports or new product behavior on main.
 
-## 2. Prove the new engine independently · first test implemented
+## 2. Prove the new engine independently · probe and integration tests
 
 The [candidate adapter](../../../collie-core/collie_core/engine/upstream.py)
 and [probe](../../../tools/probe_nanobot.py) load a real upstream wheel outside
@@ -62,7 +107,7 @@ and must see the earlier request and response. The registry admits explicitly
 provided instances only, including when discovery attempts a name collision.
 This is a compatibility test, not a security boundary for untrusted plugins.
 
-### First compatibility findings
+### Historical compatibility findings before the port
 
 The Windows wheel resolved 53 of 61 distinct legacy imports checked outside
 the adapter. A matching name does not establish compatible behavior. Assign
@@ -101,7 +146,7 @@ The probe cannot prove live account behavior, private chat handling, connector
 authorization or full Collie compatibility. Never install the candidate into
 the fork's development interpreter.
 
-## 3. Move the remaining backend behind the adapter · next
+## 3. Move the remaining backend behind the adapter · implemented locally
 
 Deliver each row as a passing commit with equivalent tests on both builds.
 Define Collie types before moving callers. Never pass upstream Python objects
@@ -121,12 +166,12 @@ small reviewed upstream contribution. Any temporary patch must record its
 reason, upstream issue, test and removal trigger. Never silently skip a
 permission check or persist private data to accommodate an API change.
 
-## 4. Adopt features in the desktop · started
+## 4. Adopt features in the desktop · integrated locally
 
 1. **Implemented** The authenticated ready event carries the active adapter's
    source, version and supported feature names. Electron validates known
    fields and tolerates older backends. Metadata describes support only.
-2. Add a capability store scoped to the current core connection. Clear stale
+2. **Implemented** Use the capability store scoped to the current core connection. Clear stale
    state on restart and logout. Render diagnostics and explicit upgrade or
    recovery states. Keep existing controls available for compatible old cores.
 3. Prioritize inherited engine fixes, then provider and MCP options, then new
@@ -137,12 +182,11 @@ permission check or persist private data to accommodate an API change.
 4. Confirm unsupported features keep their saved data and have a documented
    restoration condition. Use one approval experience across all entry points.
 
-## 5. Migrate copies and rehearse failure · inventory implemented
+## 5. Migrate copies and rehearse failure · synthetic migration implemented
 
 Run [read-only inventory](../../../tools/nanobot_sessions.py) only on a
 trusted offline fixture directory. A passing inventory verifies structure,
-not convertibility. Compare a sandboxed 0.5.0 import against a purpose-built
-converter on the same fixtures. Select by record fidelity and reversibility.
+not convertibility. The host converter reads the old records directly. Verify fidelity and reversibility with synthetic fixtures.
 Follow the [data checklist](nanobot-data.md) before using any real profile.
 Complete a crash-and-resume test at every journal step and a post-write
 recovery drill before enabling the updater. Never allow two active writers.
@@ -186,9 +230,7 @@ customers' apps. Until publication, run the same steps locally.
 3. Run steps 2–5 on synthetic profiles and the previous release fixture.
    Update only affected adapters or feature controls. Record changed files,
    compatibility issues and any temporary patch. Add tests for every failure.
-4. After the first successful manual upgrade, automate branch and draft PR
-   creation with narrowly scoped permissions. Keep approval and signing
-   separate. Require a fresh upgrade rehearsal before retiring the fork.
+4. After a successful manual rehearsal, enable draft PR creation on the default branch with narrowly scoped permissions. Regenerate the Windows lock using `tools/build_upstream_lock.py` against a fresh wheel directory. Rehearse every storage change before approval.
 
 ## Access
 

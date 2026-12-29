@@ -178,12 +178,12 @@ are welcome too — but the normal path never requires them.
 
 ## Built on nanobot 🧬
 
-Collie's Python engine is an **adapted fork of
-[nanobot](https://github.com/HKUDS/nanobot)** (MIT) — the ultra-lightweight,
-open-source, self-hosted personal AI agent framework by HKUDS. We inherited
-its agent loop, providers, tools, MCP client, and WebSocket transport, keep
-the vendored engine surgical, and preserve the upstream namespace so
-improvements can flow both ways. Attribution and third-party notices live in
+This development branch uses a pinned release of
+[HKUDS/nanobot](https://github.com/HKUDS/nanobot) (MIT). Collie's
+[Python adapters](collie-core/collie_core/engine/) connect the upstream
+agent loop to desktop chat, approved tools, sessions, and providers.
+See the [core guide](collie-core/README.md) for upgrade checks.
+Attribution and third-party notices live in
 [collie-core/THIRD_PARTY_NOTICES.md](collie-core/THIRD_PARTY_NOTICES.md).
 
 ## Getting started
@@ -234,24 +234,26 @@ The alpha installers are built on **Windows (x64)**, **macOS (ARM64)**, and
 **Linux (x64)**; the app also builds and runs from source on Linux for
 development. You need Python 3.12, Node.js, and npm:
 
-> Versioning note: the repo carries two versions that move independently —
-> the desktop app (`collie-ui/package.json`, e.g. `0.1.0-alpha.7.6`) and the
-> Python core (`collie-core/pyproject.toml`, e.g. `0.2.2`). A release tag
-> tracks the app version.
+> Release tags track the desktop version in `collie-ui/package.json`.
+> `collie-core/pyproject.toml` records the Python package version and the
+> separate `nanobot-ai` dependency pin.
+
+Start at the repository root with a fresh virtual environment. The preview
+root below keeps Electron and core data separate from installed profiles.
 
 ```powershell
+py -3.12 -m venv .venv-next
+.\.venv-next\Scripts\python.exe -I tools\build_upstream.py --install --build
 cd collie-core
-py -3.12 -m venv .venv
-.\\.venv\\Scripts\\python.exe -m pip install --upgrade pip
-.\\.venv\\Scripts\\python.exe -m pip install -e ".[dev]"
-.\\.venv\\Scripts\\python.exe -m pytest tests -q
-.\\.venv\\Scripts\\python.exe -m ruff check nanobot collie_core tests
+..\.venv-next\Scripts\python.exe -m pytest tests -q
+..\.venv-next\Scripts\python.exe -m ruff check collie_core tests
 
-cd ..\\collie-ui
+cd ..\collie-ui
 npm ci
 npm test
 npm run typecheck
 npm run build
+$env:COLLIE_PREVIEW_ROOT = Join-Path $env:TEMP "collie-preview-$([guid]::NewGuid())"
 npm run dev
 ```
 
@@ -268,8 +270,8 @@ must pass the documented clean-machine and immutable-artifact checks in
 ## Architecture
 
 ```text
-collie-core/   Python 3.11+ runtime (adapted from nanobot)
-  ├─ agent loop, providers, tools, MCP client, WebSocket transport  (vendored nanobot)
+collie-core/   Python 3.11+ runtime
+  ├─ collie_core/engine/ adapters for the installed nanobot-ai wheel
   ├─ permissions engine — broker → classifier → evaluator → store
   ├─ SQLite settings & memory
   ├─ services + OAuth, connectors catalogue, routines & automations
