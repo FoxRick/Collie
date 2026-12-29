@@ -148,6 +148,7 @@ export default function ChatScreen({
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<CollieMessage[]>([])
+  const [source, setSource] = useState<{ token: number; id: string } | null>(null)
   const [streamText, setStreamText] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [thinkingMap, setThinkingMap] = useState<Record<string, ThinkingState>>({})
@@ -293,7 +294,7 @@ export default function ChatScreen({
     })
   }, [])
 
-  const openConversation = useCallback(async (id: string | null, projectPath?: string | null) => {
+  const openConversation = useCallback(async (id: string | null, projectPath?: string | null, sourceId?: string) => {
     const token = ++loadTokenRef.current
     if (id !== activeIdRef.current) setMessages([])
     setActiveId(id)
@@ -324,6 +325,7 @@ export default function ChatScreen({
       // A slow load must never overwrite a conversation switched to meanwhile.
       if (token === loadTokenRef.current) {
         setMessages(messages)
+        if (sourceId) setSource({ token, id: sourceId })
         void hydrateActiveTask(id)
         void collieClient
           .listThings(id)
@@ -714,22 +716,42 @@ export default function ChatScreen({
     (agent) => agent.conversation_id === activeId
   )
   const activeTiming = activeId ? taskTimings[activeId] : undefined
+  // Reveal a source only after React has committed its owning transcript.
   useEffect(() => {
+    if (source?.token === loadTokenRef.current) {
+      window.dispatchEvent(new CustomEvent('collie-source-message', { detail: source.id }))
+    }
+  }, [source])
+
+  useEffect(() => {
+    let latestLink = 0
     const openChatLink = (event: MouseEvent): void => {
       const anchor = (event.target as Element | null)?.closest?.('a')
       const match = anchor?.getAttribute('href')?.match(/^#chat\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]*)$/)
-      if (!match || !activeId) return
+      if (!match) return
       event.preventDefault()
       event.stopImmediatePropagation()
+      if (!activeId || activeView !== 'chat' || temporaryOpen) return
+      const link = ++latestLink
+      const token = loadTokenRef.current
+      const current = (): boolean => link === latestLink && token === loadTokenRef.current
       void collieClient.readChatContext(activeId, match[1]).then(async () => {
-        await refreshConversations()
-        await openConversation(match[1])
-        if (match[2]) window.setTimeout(() => window.dispatchEvent(new CustomEvent('collie-source-message', { detail: match[2] })), 0)
-      }).catch(() => setErrorText('That chat is not available for cross-chat access.'))
+        if (!current()) return
+        const { conversations } = await collieClient.listConversations()
+        if (!current()) return
+        setConversations(conversations)
+        const target = conversations.find((chat) => chat.id === match[1])
+        await openConversation(match[1], target?.project_path ?? null, match[2])
+      }).catch(() => {
+        if (current()) setErrorText('That chat is not available for cross-chat access.')
+      })
     }
     document.addEventListener('click', openChatLink, true)
-    return () => document.removeEventListener('click', openChatLink, true)
-  }, [activeId, openConversation, refreshConversations])
+    return () => {
+      latestLink++
+      document.removeEventListener('click', openChatLink, true)
+    }
+  }, [activeId, activeView, temporaryOpen, openConversation])
 
   const activeTask = activeId ? tasksByConversation[activeId] : undefined
   const taskIsActive = activeTask ? !isTaskTerminal(activeTask) : false
