@@ -153,15 +153,18 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
             {t('chat.newer', { count: Math.min(messages.length - end, WINDOW_SIZE) })}
           </button>
         )}
-        {!hasNewer && (visibleStream || cardPreview) && (
-          <MessageBubble
-            role="assistant"
-            content={visibleStream}
-            streaming={streaming}
-            settled={false}
-            cardType={cardPreview?.card_type ?? null}
-            cardData={cardPreview?.card_data ?? null}
-          />
+        {/* Paging must not reset a live card's checkmarks or in-flight save. */}
+        {(visibleStream || cardPreview) && (
+          <div hidden={hasNewer}>
+            <MessageBubble
+              role="assistant"
+              content={visibleStream}
+              streaming={streaming}
+              settled={false}
+              cardType={cardPreview?.card_type ?? null}
+              cardData={cardPreview?.card_data ?? null}
+            />
+          </div>
         )}
         {!hasNewer && streaming && !visibleStream && (
           <div className="chat-activity collie-thinking" role="status">

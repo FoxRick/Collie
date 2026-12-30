@@ -160,29 +160,35 @@ it('bounds source jumps, pages both ways and returns focus to the latest transcr
   }
 })
 
-it('keeps a pending shopping update and its result across pages without duplicating the card', async () => {
+it.each(['settled', 'streaming'])('keeps a pending %s shopping update and its result across pages', async (state) => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
+  const streaming = state === 'streaming'
+  const card = {
+    card_type: 'shopping_list',
+    card_data: { categories: { Pantry: [{ id: 'oats', name: 'Oats' }] } }
+  }
   const messages = Array.from({ length: 80 }, (_, i) => ({
     id: String(i), role: 'assistant' as const, conversation_id: 'fixture',
     content: '', created_at: '2026-08-01T00:00:00Z',
-    ...(i === 79 ? {
-      card_type: 'shopping_list',
-      card_data: { categories: { Pantry: [{ id: 'oats', name: 'Oats' }] } }
-    } : {})
+    ...(i === 79 && !streaming ? card : {})
   }))
   let finish!: () => void
   const command = vi.spyOn(collieClient, 'command').mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
   const earlier = (): void => act(() => container.querySelector<HTMLButtonElement>('[role="log"] > button')!.click())
   const latest = (): void => act(() => container.querySelector<HTMLButtonElement>('.chat-jump-latest')!.click())
   try {
-    act(() => root.render(<MessageList messages={messages} streamText="" />))
+    act(() => root.render(
+      <MessageList messages={messages} streamText="" streaming={streaming} cardPreview={streaming ? card : null} />
+    ))
     const box = container.querySelector<HTMLButtonElement>('[role="checkbox"]')!
     act(() => box.click())
     earlier()
     expect(box.closest('[hidden]')).not.toBeNull()
     latest()
+    act(() => container.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click())
+    expect(command).toHaveBeenCalledOnce()
     expect(box.disabled).toBe(true)
     expect(box.closest('[hidden]')).toBeNull()
     earlier()
