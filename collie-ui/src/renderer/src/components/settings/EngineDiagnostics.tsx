@@ -5,7 +5,8 @@ const labels = {
   skills: 'Skills',
   subagents: 'Agents',
   temporary_chat: 'Temporary chat',
-  routines: 'Routines'
+  routines: 'Routines',
+  native_control: 'Notepad control (experimental)'
 }
 
 export default function EngineDiagnostics(): React.JSX.Element {
@@ -23,7 +24,7 @@ export default function EngineDiagnostics(): React.JSX.Element {
         <>
           <p>{engine.source === 'vendored' ? 'Built-in (vendored)' : 'Upstream'} {engine.version}</p>
           <ul>
-            {desktopCapabilities.map((name) => (
+            {desktopCapabilities.filter(name => name !== 'native_control' || supports(engine, name)).map((name) => (
               <li key={name}>{labels[name]} · {supports(engine, name) ? 'Supported' : 'Unavailable'}</li>
             ))}
           </ul>

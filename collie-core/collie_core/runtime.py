@@ -263,6 +263,13 @@ class CollieRuntime:
         bind_computer_service(self.computer)
         self.ipc.computer_service = self.computer
         self.messengers.broadcaster = self.ipc.broadcast
+        from collie_core.tools.native_control import bind_native_control
+
+        if sys.platform == "win32" and os.getenv("COLLIE_EXPERIMENTAL_NATIVE_CONTROL") == "1":
+            from collie_core.native_control import NativeControl
+
+            self.ipc.native_control = NativeControl(self.approvals)
+        bind_native_control(self.ipc.native_control)
         self._scheduler = AutomationScheduler(
             self.db, broadcaster=self.ipc.broadcast, runner=self._run_automation
         )
@@ -1781,7 +1788,15 @@ class CollieRuntime:
         )
         # Shared runs never inherit the desktop's messaging or durable goal authority.
         private_context_tools.update(
-            {"message", "cron", "generate_image", "create_goal", "get_goal", "update_goal"}
+            {
+                "message",
+                "cron",
+                "generate_image",
+                "create_goal",
+                "get_goal",
+                "update_goal",
+                "native_control",
+            }
         )
         shared_tools = shared_registry(self.loop.tools, private_context_tools)
 

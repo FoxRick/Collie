@@ -140,6 +140,7 @@ def build_desktop_loop(
                 "subagent",
                 "start_new_chat",
                 "computer",
+                "native_control",
                 "message",
                 "cron",
                 "get_goal",

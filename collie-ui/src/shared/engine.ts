@@ -1,6 +1,6 @@
 // Collie feature names stay stable across engine releases. These are hints for
 // the desktop. The core still checks authorization on each individual command.
-export const desktopCapabilities = ['temporary_chat', 'skills', 'subagents', 'routines'] as const
+export const desktopCapabilities = ['temporary_chat', 'skills', 'subagents', 'routines', 'native_control'] as const
 
 export interface EngineInfo {
   source: 'vendored' | 'upstream'
@@ -26,7 +26,7 @@ export type Capability = EngineInfo['capabilities'][number]
 export type EngineState = 'waiting' | 'legacy' | 'incompatible' | EngineInfo
 
 export function supports(state: EngineState, name: Capability): boolean {
-  if (typeof state === 'string') return state === 'legacy'
+  if (typeof state === 'string') return state === 'legacy' && name !== 'native_control'
   // Protocol 1 on the adapted fork predates a separate routines flag.
   return state.capabilities.includes(name) || (state.source === 'vendored' && state.version === '0.2.2' && name === 'routines')
 }
@@ -37,6 +37,7 @@ export function slashCapability(name: string): Capability | undefined {
 }
 
 export function commandCapability(type: string, payload: Record<string, unknown>): Capability | undefined {
+  if (type === 'native_control') return 'native_control'
   if (type.startsWith('temporary_')) return 'temporary_chat'
   if (type.includes('_skill')) return 'skills'
   if (type.includes('_subagent') || payload.artifact_type === 'subagent') return 'subagents'

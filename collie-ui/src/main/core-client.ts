@@ -124,7 +124,7 @@ function command(
       ws.removeEventListener('message', onMessage)
       ws.removeEventListener('close', onClose)
       reject(new Error(`${type} timed out`))
-    }, type === 'browser_action' ? 360_000 : COMMAND_TIMEOUT_MS)
+    }, type === 'browser_action' || type === 'native_control' ? 360_000 : COMMAND_TIMEOUT_MS)
     ws.addEventListener('message', onMessage)
     ws.addEventListener('close', onClose, { once: true })
     ws.send(JSON.stringify({ type, id, ...payload }))

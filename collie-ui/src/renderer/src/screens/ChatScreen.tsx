@@ -1,5 +1,6 @@
 import { useEngine } from '../lib/engine'
 import { supports, commandCapability, slashCapability } from '../../../shared/engine'
+import NativeControlPanel from '../components/NativeControlPanel'
 import { lazy, Suspense, startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import {
   collieClient,
@@ -1348,6 +1349,7 @@ export default function ChatScreen({
             />
           )}
         </header>
+        {activeId && supports(engine, 'native_control') && <NativeControlPanel key={`native-${activeId}`} conversationId={activeId} />}
         <div className={`workspace-body flex min-h-0 flex-1 ${thingsOpen && things.length > 0 ? 'has-things' : ''}`}>
         <div className="conversation-panel">
           <MessageList key={activeId} messages={messages}
