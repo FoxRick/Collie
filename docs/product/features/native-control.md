@@ -4,7 +4,7 @@ This developer experiment is **off by default**. On Windows, set
 `COLLIE_EXPERIMENTAL_NATIVE_CONTROL=1` in the application launch environment
 and restart the core to opt in. Without it the core omits the tool, rejects
 native commands and advertises no editor capability, so the panel stays hidden.
-This feature has not passed real editor and packaged application acceptance.
+Packaged application acceptance remains outstanding.
 
 With the experiment enabled, private desktop chats can select a supported unsaved classic Notepad window in
 the chat's **Use a local Notepad window** panel. Selection authorizes only that
@@ -21,16 +21,18 @@ No account, database migration, extra package, or engine change is required.
   discover the editor again and explicitly reselect it.
 - Observe returns editor class and availability only, without reading document
   text, descendant names, clipboard, password values or screenshots.
-- Focus and semantic `click` call the sole classic `Edit` control's `SetFocus`.
+- Focus and semantic `click` check the sole classic `Edit` control's keyboard
+  focus and call `SetFocus` only when needed.
   This does not promise foreground visibility or a physical pointer click.
-- `type` replaces the entire value, up to 16,000 characters, only when the
-  editor exposes writable `ValuePattern`. No append or keystroke fallback.
-- Scroll one small vertical increment only when `ScrollPattern` is exposed.
+- `type` selects and replaces up to 16,000 characters of input using the
+  editor's undoable replacement operation. No keystrokes or clipboard.
+- Scroll requests one vertical line. Both operations require a writable
+  multiline Edit child directly attached to the selected Notepad window.
 - Stop releases selection and cancels the chat/action and pending approvals.
 
 Modern Notepad, localized titles, saved documents, menus, dialogs, other apps,
 arbitrary buttons, save/send/publish/delete, shortcuts and coordinates are
-unsupported. A missing accessibility pattern produces an unavailable message.
+unsupported. A missing or incompatible editor produces an unavailable message.
 The user handles unsupported or consequential actions manually.
 
 ## Authority and lifecycle
@@ -72,11 +74,10 @@ One test uses the real SQLite approval broker and a controlled adapter to check
 an approved interaction, denial, stale identity after review, shared context,
 read-only/plan dispatch policy, global concurrency rejection, cancellation and
 lease recovery. This is interface acceptance, not real Windows input acceptance.
-The actual Windows worker's discovery smoke check returned successfully with
-zero supported windows on the development machine. Focus, type and scroll have
-not been verified against a real supported editor; packaged-app acceptance is
-still required. Many multiline editors expose read-only TextPattern and will
-refuse typing by design.
+The Classic Notepad acceptance workflow runs `collie-core/native_smoke.py`
+on a disposable hosted Windows runner. It selects only the new process,
+checks focus, verifies replacement by length and checks the first visible
+line after scrolling. It exercises the adapter independently of the UI.
 
 ## Adapter API references
 
@@ -86,8 +87,7 @@ and [GetRuntimeId](https://learn.microsoft.com/en-us/dotnet/api/system.windows.a
 Its compound identity check is a Collie safeguard; runtime IDs alone may be reused.
 [SetFocus](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.automationelement.setfocus)
 does not guarantee foreground visibility.
-[ValuePattern.SetValue](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.valuepattern.setvalue)
-replaces a value; TextPattern has no setter.
-[ScrollPattern](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.scrollpattern)
-requires provider support. A separate [MTA worker](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)
+The worker uses fixed Edit messages EM_SETSEL, EM_REPLACESEL and EM_LINESCROLL
+because the classic multiline provider can lack a writable ValuePattern.
+A separate [MTA worker](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)
 keeps accessibility calls off the UI thread.
