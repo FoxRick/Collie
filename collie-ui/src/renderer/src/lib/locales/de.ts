@@ -20,6 +20,7 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   'chat.inputPlaceholder': 'Frag mich alles...',
   'chat.inputLabel': 'Nachricht an Collie',
   'chat.send': 'Nachricht senden',
+  'chat.newer': '{count} neuere Nachrichten anzeigen',
   'chat.digUp': '{count} frühere Nachrichten ausbuddeln ({hidden} vergraben)',
 
   'settings.title': '⚙️ Einstellungen',

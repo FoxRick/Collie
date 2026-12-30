@@ -159,6 +159,20 @@ jobs:
       - name: Offline chat round trip (isolated profile)
         run: python -I -B ../tools/fast_e2e.py
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: collie-ui/package-lock.json
+      - name: Install renderer test dependencies
+        working-directory: collie-ui
+        run: npm ci --no-audit --no-fund
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Offline React chat through the authenticated core broker
+        working-directory: collie-ui
+        run: npm run test:renderer
+
       - name: Test (full backend suite, no deselection)
         # Windows is the supported runtime: real DPAPI and the ipc escape-path
         # check must pass here. tkinter ships with the setup-python CPython on

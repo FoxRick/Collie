@@ -134,6 +134,8 @@ describe('desktop account onboarding', () => {
     await launch()
     expect(previewInvite).not.toHaveBeenCalled()
     await publishAccess(true)
+    // ChatScreen mounts after access, then starts loading SharedWorkspace.
+    await act(async () => vi.dynamicImportSettled())
     await act(async () => vi.dynamicImportSettled())
     expect(previewInvite).toHaveBeenCalledWith('ref')
     expect(container.textContent).toContain('Conversation invitation')

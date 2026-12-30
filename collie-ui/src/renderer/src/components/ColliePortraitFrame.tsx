@@ -24,6 +24,7 @@ export default function ColliePortraitFrame({ state, reducedMotion, fallbackSrc,
     if (!ctx) return
     let disposed = false, lost = false, ready = false, raf: number | null = null
     let previousTime = 0, nextDraw = 0, entered = 0, current = stateRef.current
+    let previousFrame = -1
     const pose = poseRef.current
     const images = Object.values(EXPRESSION_ASSETS).map(() => new Image())
     const stop = (): void => {
@@ -32,12 +33,12 @@ export default function ColliePortraitFrame({ state, reducedMotion, fallbackSrc,
       previousTime = 0
       nextDraw = 0
     }
-    const showFallback = (): void => { stop(); fallback.hidden = false; canvas.hidden = true }
+    const showFallback = (): void => { previousFrame = -1; stop(); fallback.hidden = false; canvas.hidden = true }
     const draw = (): void => {
       const side = Math.max(1, Math.round(Math.min(2, window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width || 136)))
-      if (canvas.width !== side || canvas.height !== side) { canvas.width = side; canvas.height = side }
+      if (canvas.width !== side || canvas.height !== side) { canvas.width = side; canvas.height = side; previousFrame = -1 }
       ctx.setTransform(side / 384, 0, 0, side / 384, 0, 0)
-      drawExpression(ctx, images, pose, reducedMotion)
+      previousFrame = drawExpression(ctx, images, pose, reducedMotion, previousFrame)
       canvas.dataset.expression = current
       canvas.dataset.mouth = pose.mouth.toFixed(3)
       canvas.dataset.lids = pose.lids.toFixed(3)
