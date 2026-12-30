@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachmentDraft, CollieEvent, CollieMessage, TaskState } from '../lib/ipc'
 
 interface ChatInputProps {
+  workspace: string
   text: string
   setText: (value: string) => void
   attachments: AttachmentDraft[]
@@ -27,10 +28,12 @@ const hooks = vi.hoisted(() => {
       }
     }),
     listConversations: vi.fn(),
+    readChatContext: vi.fn(),
     getStatus: vi.fn(),
     listCommands: vi.fn(),
     listPendingApprovals: vi.fn(),
     getMessages: vi.fn(),
+    listThings: vi.fn().mockResolvedValue({ things: [] }),
     getActiveTask: vi.fn(),
     chat: vi.fn(),
     steerConversation: vi.fn(),
@@ -59,8 +62,11 @@ const hooks = vi.hoisted(() => {
 
 vi.mock('../lib/ipc', () => ({ collieClient: hooks.client }))
 vi.mock('../components/Sidebar', () => ({
-  default: ({ onTemporaryChat }: { onTemporaryChat: () => void }) => (
-    <button data-temporary onClick={onTemporaryChat} />
+  default: ({ onTemporaryChat, onSelect }: { onTemporaryChat: () => void; onSelect: (id: string) => void }) => (
+    <>
+      <button data-temporary onClick={onTemporaryChat} />
+      <button data-existing onClick={() => onSelect(conversationId)} />
+    </>
   )
 }))
 vi.mock('../components/TemporaryChat', () => ({
@@ -101,6 +107,14 @@ import { setEngine } from '../lib/engine'
 import ChatScreen from './ChatScreen'
 
 const conversationId = 'conversation-1'
+const clickSource = (): void => {
+  const link = document.createElement('a')
+  link.href = '#chat/child/request'
+  document.body.append(link)
+  link.click()
+  link.remove()
+}
+
 const message = (id: string, role: CollieMessage['role'], content: string): CollieMessage => ({
   id,
   conversation_id: conversationId,
@@ -122,10 +136,11 @@ describe('ChatScreen paced assistant completion order', () => {
     hooks.client.on.mockClear()
     hooks.client.chat.mockReset().mockResolvedValue({ conversation_id: conversationId })
     hooks.client.listConversations.mockResolvedValue({ conversations: [] })
+    hooks.client.readChatContext.mockReset().mockResolvedValue({ conversation_id: 'child' })
     hooks.client.getStatus.mockResolvedValue({})
     hooks.client.listCommands.mockResolvedValue({ commands: [], agents: [], skills: [] })
     hooks.client.listPendingApprovals.mockResolvedValue({ approvals: [] })
-    hooks.client.getMessages.mockResolvedValue({ messages: [] })
+    hooks.client.getMessages.mockReset().mockResolvedValue({ messages: [] })
     hooks.client.getActiveTask.mockResolvedValue({ task: null })
     Object.defineProperty(window, 'collie', {
       configurable: true,
@@ -141,6 +156,9 @@ describe('ChatScreen paced assistant completion order', () => {
       root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
       await Promise.resolve()
     })
+    // Live events belong to a selected chat. They cannot select one on a blank view.
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-existing]')!.click())
+    hooks.client.getMessages.mockClear()
   })
 
   afterEach(() => {
@@ -166,18 +184,108 @@ describe('ChatScreen paced assistant completion order', () => {
     expect(hooks.client.chat).toHaveBeenCalledOnce()
   })
 
-  it('shows another chat approval only after opening its chat', async () => {
-    await act(async () => hooks.chatInput().onSend('hello', []))
+  it('switches the transcript, live stream and project when opening an approval in another chat', async () => {
+    hooks.client.listConversations.mockResolvedValue({ conversations: [
+      { id: 'child', title: 'Destination', project_path: 'C:/destination' }
+    ] })
+    let resolveHistory!: (data: { messages: CollieMessage[] }) => void
+    hooks.client.getMessages.mockReturnValueOnce(new Promise(resolve => { resolveHistory = resolve }))
+    await act(async () => hooks.chatInput().onProjectChange('C:/source'))
+    await act(async () => hooks.listener()({ type: 'message', conversation_id: conversationId,
+      message: message('original', 'user', 'Source history') }))
+    act(() => hooks.listener()({ type: 'delta', conversation_id: conversationId, text: 'Source stream' }))
+    expect(container.textContent).toContain('Source history')
+    expect(hooks.chatInput().busy).toBe(true)
     await act(async () => hooks.listener()({ type: 'approval_requested', approval: {
       id: 'child-approval', action: 'file_write', resource: 'draft', risk: 'local_write',
       display_json: '{}', conversation_id: 'child'
     } }))
     expect(container.querySelector('[data-approval-sheet]')).toBeNull()
     expect(container.textContent).toContain('Approval needed in another chat')
-    const open = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Open chat')!
+    const open = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Open Destination')!
     await act(async () => open.click())
     expect(container.querySelector('[data-approval-sheet]')).not.toBeNull()
     expect(container.textContent).not.toContain('Approval needed in another chat')
+    expect(container.textContent).not.toContain('Source history')
+    expect(hooks.chatInput().workspace).toBe('C:/destination')
+    expect(hooks.chatInput().busy).toBe(false)
+    await act(async () => resolveHistory({ messages: [
+      { ...message('request', 'user', 'Destination history'), conversation_id: 'child' }
+    ] }))
+    expect(container.textContent).toContain('Destination history')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(container.querySelector('ol')?.dataset.streamText).toBe('')
+  })
+
+  it.each(['C:/destination', null])('uses the linked chat project (%s) for the next turn', async (project) => {
+    await act(async () => hooks.chatInput().onProjectChange('C:/source'))
+    await act(async () => hooks.listener()({ type: 'message', conversation_id: conversationId,
+      message: message('original', 'user', 'Source history') }))
+    // The new handoff has only just appeared in the conversation list.
+    hooks.client.listConversations.mockResolvedValue({ conversations: [
+      { id: 'child', title: 'Destination', project_path: project }
+    ] })
+    hooks.client.getMessages.mockResolvedValue({ messages: [
+      { ...message('request', 'user', 'Destination history'), conversation_id: 'child' }
+    ] })
+    const revealed: string[] = []
+    const onSource = (event: Event): void => {
+      if (container.textContent?.includes('Destination history')) revealed.push((event as CustomEvent<string>).detail)
+    }
+    window.addEventListener('collie-source-message', onSource)
+    try {
+      await act(async () => clickSource())
+    } finally {
+      window.removeEventListener('collie-source-message', onSource)
+    }
+    expect(hooks.client.readChatContext).toHaveBeenCalledWith(conversationId, 'child')
+    expect(revealed).toEqual(['request'])
+    expect(hooks.chatInput().workspace).toBe(project ?? '')
+    hooks.client.chat.mockResolvedValue({ conversation_id: 'child' })
+    await act(async () => hooks.chatInput().onSend('Continue here', []))
+    expect(hooks.client.chat).toHaveBeenCalledWith('child', 'Continue here', [], 'execute',
+      project ?? undefined, { mode: 'selected_folder' })
+  })
+
+  it('keeps the original chat and folder when a source is private', async () => {
+    await act(async () => hooks.chatInput().onProjectChange('C:/source'))
+    await act(async () => hooks.listener()({ type: 'message', conversation_id: conversationId,
+      message: message('original', 'user', 'Source history') }))
+    hooks.client.readChatContext.mockRejectedValueOnce(new Error('Internal reason'))
+    await act(async () => clickSource())
+    expect(container.textContent).toContain('Source history')
+    expect(container.textContent).toContain('not available for cross-chat access')
+    expect(container.textContent).not.toContain('Internal reason')
+    expect(hooks.chatInput().workspace).toBe('C:/source')
+    expect(hooks.client.getMessages).not.toHaveBeenCalled()
+  })
+
+  it.each(['access', 'list', 'history'])('ignores late source %s after leaving the chat', async (phase) => {
+    await act(async () => hooks.listener()({ type: 'message', conversation_id: conversationId,
+      message: message('original', 'user', 'Source history') }))
+    let resume!: () => void
+    const pause = new Promise<void>((resolve) => { resume = resolve })
+    const client = hooks.client
+    if (phase === 'access') client.readChatContext.mockReturnValueOnce(pause.then(() => ({ conversation_id: 'child' })))
+    if (phase === 'list') client.listConversations.mockReturnValueOnce(pause.then(() => ({
+      conversations: [{ id: 'child', title: 'Destination', project_path: 'C:/destination' }]
+    })))
+    if (phase === 'history') client.getMessages.mockReturnValueOnce(pause.then(() => ({
+      messages: [{ ...message('request', 'user', 'Destination history'), conversation_id: 'child' }]
+    })))
+    const onSource = vi.fn()
+    window.addEventListener('collie-source-message', onSource)
+    try {
+      await act(async () => clickSource())
+      await act(async () => hooks.chatInput().onProjectChange(''))
+      await act(async () => resume())
+      await act(async () => vi.advanceTimersByTimeAsync(5))
+      expect(container.querySelector('h1')?.textContent).toBe('New conversation')
+      expect(hooks.chatInput().workspace).toBe('')
+      expect(onSource).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('collie-source-message', onSource)
+    }
   })
 
   it('offers provider settings for credential failures without creating an assistant answer', async () => {
@@ -263,6 +371,7 @@ describe('ChatScreen paced assistant completion order', () => {
   })
 
   it('sends an explicit selected-folder scope for General Chat', async () => {
+    act(() => hooks.chatInput().onProjectChange(''))
     await act(async () => {
       hooks.chatInput().onSend('Hello', [])
       await Promise.resolve()
