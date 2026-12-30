@@ -7,8 +7,6 @@ from weakref import WeakValueDictionary
 from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.registry import ToolRegistry
 
-from .turns import process_direct
-
 
 class DesktopAdmission:
     """Serialize host-owned grants before upstream takes its own session lock."""
@@ -73,6 +71,8 @@ def shared_registry(source, excluded):
 
 
 async def desktop_turn(loop, content, **options):
+    from .turns import process_direct
+
     if not hasattr(loop, "collie_children"):
         return await process_direct(loop, content, **options)
     from .file_access import file_access_turn

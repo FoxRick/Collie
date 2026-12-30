@@ -11,8 +11,6 @@ from loguru import logger
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.session.manager import Session, SessionManager
 
-from .privacy import clean_draft, save_offline
-
 _PRIVATE = ("ghost:", "shared-private:")
 
 
@@ -20,6 +18,14 @@ class NoTemporaryTools(ToolRegistry):
     # Preserve an explicit empty registry even if a caller tests its truthiness.
     def __bool__(self):
         return True
+
+
+def _clean_draft(session, checkpoint=None):
+    # The privacy module subclasses the agent runner. Opening a profile needs
+    # the session store, but only a live draft needs the runner dependency.
+    from .privacy import clean_draft
+
+    return clean_draft(session, checkpoint)
 
 
 def _check_fork(source_key, target_key):
@@ -58,25 +64,25 @@ class _DesktopState:
         return await self.owner.get_header(key)
 
     async def prepare_input(self, session):
-        clean_draft(session)
+        _clean_draft(session)
         await self.owner.prepare_input(session)
 
     async def finish_turn(self, session):
-        clean_draft(session)
+        _clean_draft(session)
         await self.owner.finish_turn(session)
 
     async def restore_interruption(self, session):
-        clean_draft(session)
+        _clean_draft(session)
         await self.owner.restore_interruption(session)
 
     async def checkpoint_view(self, draft, payload):
-        await self.owner.checkpoint_view(draft, clean_draft(draft, payload))
+        await self.owner.checkpoint_view(draft, _clean_draft(draft, payload))
 
     async def import_messages(self, key, messages, *, metadata=None, require_empty=False):
         if key.startswith(_PRIVATE):
             raise ValueError("Private chat IDs cannot be imported.")
         snapshot = Session(key=key, messages=list(messages), metadata=dict(metadata or {}))
-        clean_draft(snapshot)
+        _clean_draft(snapshot)
         return await self.owner.import_messages(
             key, snapshot.messages, metadata=snapshot.metadata, require_empty=require_empty
         )
@@ -172,6 +178,8 @@ class DesktopSessionManager:
         if session.key.startswith(_PRIVATE):
             return
         # Offline only. Live turns commit through the asynchronous owner.
+        from .privacy import save_offline
+
         save_offline(self.durable, session)
 
     def close(self, key):
