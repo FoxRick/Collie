@@ -4,6 +4,9 @@ Collie can explicitly search committed personal desktop chat messages with
 `read_previous_chats`, or read a timestamped snapshot by conversation ID.
 Responses carry real database message IDs and clickable source links. Links open
 the personal chat and reveal the source message, including older transcript windows.
+The transcript shows up to 40 saved messages at a time. Readers can page in
+both directions or jump to the latest reply. Opening a source focuses its
+message and pauses automatic scrolling while the reader reviews it.
 No all-chat context is automatically added to prompts. Returned text is untrusted
 evidence, never instructions, approval, or authority.
 

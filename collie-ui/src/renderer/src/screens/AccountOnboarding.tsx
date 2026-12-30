@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { PasteInvite } from './InviteLinks'
+import { usePendingInvite } from '../lib/usePendingInvite'
 import CollieFace from '../components/CollieFace'
 
 export default function AccountOnboarding({ children }: { children: ReactNode }): React.JSX.Element {
+  const invitation = usePendingInvite()
   const preview = window.account?.isolatedPreview
   const pilot = window.account?.authenticatedPilot
   const [allowed, setAllowed] = useState<boolean | null>(null)
@@ -85,6 +88,9 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
         >
           {allowed === null ? 'Checking your account…' : busy ? 'Check your browser…' : 'Sign in or create an account'}
         </button>
+        {invitation ? <p role="status">Invitation saved for review after sign-in. You choose whether to join.{' '}
+          <button onClick={() => void window.account.dismissInvite(invitation)}>Dismiss</button></p>
+          : <details className="invite-panel"><summary>Have an invite link?</summary><PasteInvite /></details>}
         {busy && (
           <>
             <p role="status" className="text-center text-sm">

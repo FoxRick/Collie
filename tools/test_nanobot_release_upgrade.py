@@ -245,7 +245,7 @@ async def exercise(home, scripts, stage):
         try:
             owner = runtime._profile_owner
             assert owner.phase == "dirty"
-            verify(home / "collie.db", 18)
+            verify(home / "collie.db", 19)
             verify(owner._folder / "backup/collie.db", 17)
             sessions = runtime._session_manager
             assert {row["key"] for row in sessions.list_sessions()} == set(KEYS)

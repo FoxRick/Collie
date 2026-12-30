@@ -270,16 +270,48 @@ must pass the documented clean-machine and immutable-artifact checks in
 
 ### Quick feedback during development
 
-From `collie-ui`, run `npm run test:fast` after setup. It uses the test environment
-in `collie-core/.venv` or falls back to `.venv-next`. It launches the core with a
-disposable profile, checks a streamed reply from a local test provider and
-verifies saved messages after shutdown. It then runs focused UI and packaging
-tests with two workers. No account, live key or installer is required.
-Keep the full suites and packaged checks for release validation.
+From `collie-ui` after `npm ci` and [core setup](collie-core/README.md), run
+the following commands with Node 22+ and Python 3.11+. The runner looks for
+`collie-core/.venv` first and then `.venv-next`. Budgets are targets for a
+prepared Windows checkout. Dependency installation and packaging are separate.
 
-On Windows with Node 22 or later, run `npm run benchmark:core` against
-`collie-ui/dist/win-unpacked/resources` or set `COLLIE_PACKAGED_RESOURCES`
-to another unpacked resources directory. Use `-- --package-version 0.8.0-alpha.1`
+| Command | Target | Coverage |
+| --- | --- | --- |
+| `npm run test:quick` (also `test:fast`) | ~10 s | Authenticated core chat, streamed output and SQLite persistence in parallel with focused account, startup and packaging tests |
+| `npm run test:pr` | 1–3 min | Quick coverage, React chat, focused IPC, provider, permission and recovery tests, engine import boundary, both TypeScript projects and feedback worker |
+| `npm run test:full` | 5–15 min | PR checks with all desktop Vitest and backend pytest tests instead of file selections |
+| `npm run test:soak` | Weekly on Windows | 30 independent React chat runs with fresh profiles and ports |
+
+`npm run test:renderer` runs one soak iteration. The React app in jsdom sends
+through the renderer client and main broker to the real Python core. A loopback
+provider responds, then the test checks deltas, the visible reply and saved
+messages. The account, native shell and preload bridge are simulated. These
+checks use temporary homes and require no account or live provider key. Keep
+the existing platform, coverage, build and packaged-app gates for releases.
+
+Every tier prints JSON with overall and per-step wall times in milliseconds.
+Use `npm run test:pr -- ../pr-times.json` to save a new report. Concurrent
+steps overlap, so compare total `ms` across runs under similar machine load.
+For a shorter soak, `npm run test:soak -- ../soak-times.json 3` runs three
+iterations and reports nearest-rank p50, p95 and worst wall time.
+
+### Packaged core benchmark
+
+`npm run dist` removes its staging directory after validation. To retain a
+local Windows x64 build, use the [installer workflow](.github/workflows/installer-build.yml)
+production environment setup, then run these commands from `collie-ui` with Node 22+.
+
+```powershell
+npm run build
+npm run stage:core
+npx electron-builder --win --x64 --dir --publish never
+npm run benchmark:core
+```
+
+The benchmark defaults to `collie-ui/dist/win-unpacked/resources`. Set
+`COLLIE_PACKAGED_RESOURCES` to benchmark another retained resources directory.
+Check `provenance.gitSha` in the report against the intended commit.
+Use `-- --package-version 0.8.0-alpha.1`
 when measuring that earlier build. Cold means a fresh profile with Windows
 caches untouched. Warm runs reuse it. The JSON report covers the Python
 process through authenticated ping, plus idle CPU and working set. It excludes

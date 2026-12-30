@@ -77,9 +77,25 @@ class ApprovalBroker:
         tool: Any,
         params: dict[str, Any],
     ) -> None:
+        request = classify_tool(tool, str(tool_call.name), params)
+        await self.authorize_request(
+            context,
+            request,
+            str(getattr(tool_call, "id", "") or ""),
+            reclassify=lambda: classify_tool(tool, str(tool_call.name), params),
+        )
+
+    async def authorize_request(
+        self,
+        context: ExecutionContext,
+        request: Any,
+        call_id: str,
+        *,
+        reclassify: Callable[[], Any] | None = None,
+    ) -> None:
+        """Use the same policy and approval lifecycle for desktop and tool requests."""
         if self.context_validator is not None and not self.context_validator(context):
             raise PermissionDeniedError("This shared run is no longer authorized on this device.")
-        request = classify_tool(tool, str(tool_call.name), params)
         await self._enforce_plan_change(context, request)
         decision = self.evaluator.evaluate(context, request)
         if decision.effect == Effect.ALLOW:
@@ -107,7 +123,7 @@ class ApprovalBroker:
             },
             run_id=context.run_id,
             conversation_id=context.conversation_id,
-            tool_call_id=str(getattr(tool_call, "id", "") or ""),
+            tool_call_id=call_id,
         )
         request_id = str(row["id"])
         loop = asyncio.get_running_loop()
@@ -146,7 +162,7 @@ class ApprovalBroker:
 
         # Waiting for the user can span scope changes and new deny rules.
         # An approval applies only to the operation originally displayed.
-        if classify_tool(tool, str(tool_call.name), params) != request:
+        if reclassify is not None and reclassify() != request:
             raise PermissionDeniedError("The action changed during approval. Please try again.")
         current = self.evaluator.evaluate(context, request)
         if current.effect == Effect.DENY:

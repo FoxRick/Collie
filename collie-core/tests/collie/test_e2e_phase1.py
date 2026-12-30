@@ -26,9 +26,11 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-async def _fake_openai_app() -> web.Application:
+async def _fake_openai_app(record=None) -> web.Application:
     async def chat_completions(request: web.Request) -> web.StreamResponse:
         body = await request.json()
+        if record is not None:
+            record.append(body)
         assert body.get("model")
         if body.get("stream"):
             resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
@@ -265,5 +267,100 @@ async def test_phase1_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     finally:
         await runtime._shutdown_loop()
         await runtime.ipc.stop()
+        db.close()
+        await runner.cleanup()
+
+
+async def test_branch_cold_start(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path))
+    monkeypatch.setenv("COLLIE_BRANCHING", "1")
+    calls = []
+    runner = web.AppRunner(await _fake_openai_app(calls))
+    await runner.setup()
+    port = _free_port()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    db = CollieDB()
+    db.set_setting("provider.name", "custom")
+    db.set_setting("provider.api_base", f"http://127.0.0.1:{port}/v1")
+    db.set_setting("provider.model", "test-model")
+    db.upsert_provider("custom", name="Test", auth_type="api_key", is_default=True)
+    parent = db.create_conversation("Trips", desktop_origin=True)["id"]
+    db.add_message(parent, "user", "BEFORE_ONE")
+    mid = db.add_message(parent, "assistant", "ANCHOR_TWO", tool_results=["TOOL_SECRET"])["id"]
+    db.add_message(parent, "assistant", "AFTER_THREE")
+    request = dict(source_conversation_id=parent, through_message_id=mid, request_id=str(uuid4()))
+    try:
+        for i in range(3):
+            rt = CollieRuntime(port=_free_port(), db=db)
+            await rt.ipc.start()
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{rt.ipc.port}") as ws:
+                    await ws.recv()
+
+                    async def command(kind, **kwargs):
+                        await ws.send(json.dumps(dict(type=kind, id=kind, **kwargs)))
+                        while True:
+                            frame = json.loads(await asyncio.wait_for(ws.recv(), 15))
+                            if frame["type"] == "approval_requested":
+                                approval = frame["approval"]
+                                assert approval["action"] == "conversation.branch"
+                                assert approval["conversation_id"] == parent
+                                assert len(db.list_conversations()) == 1 or i == 1
+                                await ws.send(
+                                    json.dumps(
+                                        dict(
+                                            type="resolve_approval",
+                                            approval_id=approval["id"],
+                                            resolution="allow_once",
+                                            id="approve",
+                                        )
+                                    )
+                                )
+                            assert frame["type"] != "error", frame
+                            if frame.get("id") == kind:
+                                return frame["data"]
+
+                    if not i:
+                        child = (await command("branch_conversation", **request))["conversation"][
+                            "id"
+                        ]
+                        assert not calls
+                        continue
+                    if i == 1:
+                        replay = await command("branch_conversation", **request)
+                        assert replay["conversation"]["id"] == child
+                    if i == 2:
+                        monkeypatch.delenv("COLLIE_BRANCHING")
+                        await command("delete_conversation", conversation_id=parent)
+                    await command("set_api_key", provider="custom", key="synthetic")
+                    await command("configure")
+                    await command(
+                        "chat",
+                        conversation_id=child,
+                        content=f"FOLLOW_{i}",
+                        file_access_scope={"mode": "full_file_access"},
+                    )
+                    while True:
+                        event = json.loads(await asyncio.wait_for(ws.recv(), 15))
+                        assert event["type"] != "error", event
+                        if event["type"] == "message" and event["message"]["role"] == "assistant":
+                            break
+                    assert "read_previous_chats" not in json.dumps(calls[-1].get("tools"))
+                    assert "ANCHOR_TWO" not in calls[-1]["messages"][0]["content"]
+                    prompt = json.dumps(calls[-1]["messages"])
+                    assert prompt.count("BEFORE_ONE") == prompt.count("ANCHOR_TWO") == 1
+                    assert "TOOL_SECRET" not in prompt and "AFTER_THREE" not in prompt
+                    assert "FOLLOW_1" in prompt and f"FOLLOW_{i}" in prompt
+                    assert "ANCHOR_TWO" not in str(
+                        rt.loop.sessions.get_or_create(f"collie:{child}").messages
+                    )
+            finally:
+                await rt._shutdown_loop()
+                await rt.ipc.stop()
+                db.close()
+                db = CollieDB()
+    finally:
         db.close()
         await runner.cleanup()

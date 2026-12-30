@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -45,7 +46,9 @@ runpy.run_module("collie_core.runtime", run_name="__main__")
 
 
 def environment(root, token):
-    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR") if k in os.environ}
+    env = {
+        k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR") if k in os.environ
+    }
     for key in (
         "HOME",
         "USERPROFILE",
@@ -97,11 +100,15 @@ async def completion(request):
         }
         return f"data: {json.dumps(data)}\n\n"
 
-    stream = chunk({"role": "assistant", "content": REPLY}) + chunk({}, "stop") + "data: [DONE]\n\n"
+    stream = (
+        chunk({"role": "assistant", "content": REPLY})
+        + chunk({}, "stop")
+        + "data: [DONE]\n\n"
+    )
     return web.Response(text=stream, content_type="text/event-stream")
 
 
-async def chat(ws, api_base):
+async def chat(ws, api_base, renderer=None):
     async def receive():
         frame = json.loads(await ws.recv())
         if frame["type"] == "error":
@@ -130,6 +137,12 @@ async def chat(ws, api_base):
     config = await command("configure")
     if not config["configured"] or config["model"] != MODEL:
         raise RuntimeError("Offline provider configuration failed")
+    if renderer:
+        await renderer()
+        conversations = (await command("list_conversations"))["conversations"]
+        if len(conversations) != 1:
+            raise RuntimeError("Expected exactly one renderer conversation")
+        return conversations[0]["id"]
     conversation = (await command("chat", content=PROMPT))["conversation_id"]
     deltas = []
     while True:
@@ -140,6 +153,33 @@ async def chat(ws, api_base):
             if frame["message"]["content"] != REPLY or "".join(deltas) != REPLY:
                 raise RuntimeError("Unexpected streamed or final reply")
             return conversation
+
+
+async def render(root, port, token):
+    ui = CORE.parent / "collie-ui"
+    process = await asyncio.create_subprocess_exec(
+        sys.argv[2],
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "--maxWorkers=1",
+        "--no-cache",
+        "scripts/offline-renderer.test.tsx",
+        cwd=ui,
+        env=dict(
+            environment(root, token),
+            NODE_OPTIONS=f'--require="{ui.as_posix()}/scripts/offline-network.cjs"',
+            COLLIE_TEST_PORT=str(port),
+            COLLIE_TEST_PROMPT=PROMPT,
+            COLLIE_TEST_REPLY=REPLY,
+        ),
+    )
+    try:
+        if await process.wait():
+            raise RuntimeError("Renderer chat failed")
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 async def exercise(root, api_base, diagnostics):
@@ -162,7 +202,9 @@ async def exercise(root, api_base, diagnostics):
         stderr=diagnostics,
     )
     try:
-        async with asyncio.timeout(TIMEOUT):
+        async with asyncio.timeout(
+            TIMEOUT * 2 if sys.argv[1:2] == ["--renderer"] else TIMEOUT
+        ):
             while line := await process.stdout.readline():
                 if line.startswith(b"COLLIE_READY "):
                     if json.loads(line.split(maxsplit=1)[1])["port"] != port:
@@ -179,7 +221,10 @@ async def exercise(root, api_base, diagnostics):
             ) as ws:
                 if ws.subprotocol != protocol:
                     raise RuntimeError("Missing IPC authentication")
-                conversation = await chat(ws, api_base)
+                renderer = None
+                if sys.argv[1:2] == ["--renderer"]:
+                    renderer = partial(render, root, port, token)
+                conversation = await chat(ws, api_base, renderer)
     finally:
         if process.returncode is None:
             process.terminate()
@@ -214,7 +259,10 @@ async def main():
                     await exercise(root, api_base, diagnostics)
                 except Exception:
                     diagnostics.seek(0)
-                    print(diagnostics.read()[-4000:].decode(errors="replace"), file=sys.stderr)
+                    print(
+                        diagnostics.read()[-4000:].decode(errors="replace"),
+                        file=sys.stderr,
+                    )
                     raise
     finally:
         await runner.cleanup()

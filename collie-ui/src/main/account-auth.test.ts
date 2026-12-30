@@ -447,11 +447,21 @@ describe('startAccountSignIn', () => {
     expect(getStoredSession()).toBeNull()
   })
 
-  it('releases the callback port after timeout so sign-in can be retried', async () => {
+  it('reuses the callback port without letting a timed-out attempt cancel the retry', async () => {
     await expect(startAccountSignIn({ timeoutMs: 50 })).rejects.toThrow("Sign-in didn't finish")
+    const expiredState = openedBrowserState()
     testState.openedUrl = ''
     const retry = startAccountSignIn()
     await vi.waitFor(() => expect(testState.openedUrl).not.toBe(''))
+    expect(openedBrowserState()).not.toBe(expiredState)
+    const stale = await realFetch(
+      `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?error=access_denied&state=${expiredState}`
+    )
+    expect(stale.status).toBe(400)
+    expect(await stale.text()).toContain('This sign-in link is out of date')
+    expect(testState.exchange).toBeNull()
+    expect(getStoredSession()).toBeNull()
+
     const response = await realFetch(
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=retry-code&state=${openedBrowserState()}`
     )

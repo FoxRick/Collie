@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { usePendingInvite } from './lib/usePendingInvite'
 import { collieClient } from './lib/ipc'
 import { initI18n, useT } from './lib/i18n'
 import { initTheme } from './lib/theme'
@@ -10,7 +11,16 @@ import { INSTALL_REPAIR_COPY, profileRecoveryMessage } from '../../shared/recove
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
 
 // The account gate and model setup can render before the chat workspace loads.
-const ChatScreen = lazy(() => import('./screens/ChatScreen'))
+const ChatScreen = lazy(() => import('./screens/ChatScreen').catch(() => ({
+  default: () => (
+    <main className="grid h-full place-content-center gap-3 text-center">
+      <p role="alert">Collie couldn’t load chat. Reload to try again.</p>
+      <button type="button" className="secondary-button" onClick={() => window.location.reload()}>
+        Reload Collie
+      </button>
+    </main>
+  )
+})))
 
 export type Screen = BootScreen
 
@@ -27,6 +37,10 @@ function SignedInApp(): React.JSX.Element {
   const bootProbe = useRef<BootProbeController | null>(null)
   const [screen, setScreen] = useState<Screen>('loading')
   const [view, setView] = useState<AppView>('chat')
+  const invitation = usePendingInvite()
+  useEffect(() => {
+    if (invitation) setView('shared')
+  }, [invitation])
   const [replayingOnboarding, setReplayingOnboarding] = useState(false)
   const [autoOpenStarter, setAutoOpenStarter] = useState(false)
   const [offlineMessage, setOfflineMessage] = useState('')

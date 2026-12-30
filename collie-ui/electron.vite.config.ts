@@ -32,6 +32,7 @@ export default defineConfig({
     root: 'src/renderer',
     build: {
       outDir: 'out/renderer',
+      minify: 'esbuild',
       rollupOptions: {
         input: resolve(__dirname, 'src/renderer/index.html')
       }

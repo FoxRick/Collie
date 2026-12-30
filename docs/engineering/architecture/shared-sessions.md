@@ -35,6 +35,56 @@ prompts remain local. Reading private data and publishing its result are separat
 decisions. Offline execution is shown as waiting, never delegated to a participant
 whose credentials happen to be available.
 
+## Invite links in the disabled pilot
+
+In Shared conversations, an owner opens an active conversation, selects
+**Invite**, reviews the audience and chooses **Copy link**. A single use
+`collie://join/<token>` link expires after 24 hours. Copying again replaces it.
+Share privately. Anyone holding the link who meets the gates can claim it first.
+**Revoke link** cancels admission. **Manage participants** removes cloud access
+after admission. Copies already saved on other computers remain there.
+
+Recipients can open the link with installed Collie or paste it at sign-in or
+in Shared conversations. No website redirect is required. The OS and clipboard
+can see the link, so treat it as sensitive. Electron main accepts only the exact
+scheme, host and token format. It retains one pending invitation across browser
+sign-in or registration, encrypted with OS storage when available, otherwise
+in memory for this app run. It never adds the token to the authentication URL.
+Opening a link grants no membership. After sign-in, review the participant
+count and history policy before **Join**. Review again if the audience changes.
+
+Verified, non-anonymous accounts are required. Device enrollment, access
+revocation, execution leases and archive receipts depend on that identity.
+The pilot has no isolated guest execution or recovery path. Shared text, the
+organization and both accounts must be enabled. New accounts have no automatic
+rollout entitlement. Slack threads are excluded because they have an external
+audience. Link admission does not change the independent execution gate.
+
+The database stores a digest per session in a private table. A locked session
+serializes redemption, replacement, revocation and participant limits. A retry
+by the same member opens the existing room without changing membership again.
+After expiry or revocation, reopen joined rooms through the session list.
+The preview omits content, names and contact details. New external participants
+receive generated display aliases and a `session_only` organization row for the
+existing foreign key. They cannot browse that directory or create rooms there.
+Existing directory members retain their display names and independent rights.
+Link participants cannot initiate archival. They must still verify archive copies.
+Start a fresh room with new invitations instead of copying a linked audience
+through the legacy continuation command.
+
+### Invite release checks still required
+
+Run the rollback-only hosted fixture below in an isolated test project with
+the expected baseline. Verify two concurrent claims, disabled gates, expired
+links, removal, Storage access and requester-only lease fencing. With two
+packaged installations and synthetic accounts, test cold and warm protocol
+launch, paste, sign-up and return, cancelled sign-in, restart, reconnect,
+offline archive receipt and uninstall. Confirm that no credentials, local
+chat content or personal data appear in the other client's messages or logs.
+Validate OS protocol registration and the protected keychain on each target.
+Apply the invite migration before distributing the desktop feature. Keep
+rollouts disabled until these checks and the wider pilot gates pass.
+
 ## Feature coverage and validation boundaries
 
 Shared execution uses the requester's installed model, credentials, permissions,
@@ -103,7 +153,7 @@ Local test execution does not establish two-computer acceptance. Hosted schema
 validation uses the existing Collie project inside a transaction that rolls back
 all schema and fixture changes. No deployment is implied.
 
-### Implementation evidence snapshot
+### Earlier pilot evidence before invite links
 
 The isolated SQL harness, desktop build, and typecheck pass. The full Python
 suite passed 3,707 tests with six skipped; the full desktop suite passed 510

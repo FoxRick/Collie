@@ -75,7 +75,7 @@ Four domains touch tables they do not own, and each reach is deliberate:
 
 | Domain | Foreign tables | Why |
 | --- | --- | --- |
-| conversations | plans, runs, run_steps, plan_change_requests, task_checklists, task_checklist_steps, conversation_review_gates, approval_requests | `delete_conversation` cascades into everything hanging off the conversation |
+| conversations | settings, plans, runs, run_steps, plan_change_requests, task_checklists, task_checklist_steps, conversation_review_gates, approval_requests | Branch eligibility reads privacy and messenger settings. `delete_conversation` detaches child copies and cascades into dependent task records |
 | checklists | conversations | `create_task_checklist` checks the conversation exists before writing |
 | providers | settings | provider snapshot / restore reads and writes the settings rows |
 | settings | providers | `set_active_model` updates the matching provider row |

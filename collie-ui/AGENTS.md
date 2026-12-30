@@ -40,3 +40,5 @@ npm run build
 
 For packaging or core-launch changes also run the staging and packaged-core
 smoke checks described by the active release documentation.
+
+Render copied personal branch rows as inert text. Keep draft, file scope and navigation checks in the desktop chat flow. See [conversation branching](../docs/product/features/conversation-branching.md).

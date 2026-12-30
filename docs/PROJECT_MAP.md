@@ -33,6 +33,9 @@ are not part of this public source tree.
   runtime composition, and the internal headless engine
   mode (`collie_core/headless.py` — one task, one JSON result document,
   exit; an engineering-only benchmark entry, not a user-facing CLI).
+- Desktop `/parallel` turns use `collie_core/engine/parallel.py` to run and
+  join isolated text tasks through the existing specialist runner. The owning
+  IPC chat task controls cancellation and emits conversation-scoped progress.
 - **Owned browser preview**: `collie-core/collie_core/browser/` owns task/conversation/origin-scoped browser
   sessions and a lazy supervised Playwright worker. The `browser` chat tool and
   `browser_action` IPC command call the same service and central authorizer.
@@ -147,6 +150,15 @@ the existing Supabase project and notifies the team through Resend; server
 credentials remain in Worker secrets. See [in-app feedback](product/feedback.md)
 for deployment ownership and the live verification gate.
 
+### Independent personal branches
+
+`collie_core/db_domains/conversations.py` owns schema 19 text copies,
+lineage, deletion and request tombstones. The desktop IPC command
+`branch_conversation` and the MessageList action require `COLLIE_BRANCHING=1`.
+`collie_core/engine/branching.py` supplies quoted local evidence at engine prompt
+assembly. Keep it outside saved sessions, automatic recall and broad search.
+See [conversation branching](product/features/conversation-branching.md).
+
 ### Explicit personal chat context
 
 `collie_core/cross_session.py` owns bounded committed-message recall and durable
@@ -160,7 +172,9 @@ shared and nonpersistent temporary chats are excluded. See
 
 `collie-core/collie_core/collaboration/` owns durable local shared-event storage
 and verified local archives. Electron main owns authenticated collaboration
-transport; the renderer receives product data without account tokens.
+transport. `collie-ui/src/main/invite-links.ts` handles the `collie://join/`
+protocol, encrypted pending invitations and account-bound consent. The
+renderer receives product data without account tokens.
 `supabase/migrations/` owns membership, canonical event order, requester device
 leases, quota reservations, and archive receipts. `supabase/functions/` owns
 Slack OAuth, signed event intake, and bounded workers. See

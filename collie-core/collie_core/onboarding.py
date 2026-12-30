@@ -59,7 +59,7 @@ def _candidate_starter_conversation(db: Any, reuse_conversation_id: str | None) 
         candidate = db.get_conversation(reuse_conversation_id)
         if candidate is not None and not db.get_messages(reuse_conversation_id):
             return candidate
-    return db.create_conversation(title="Getting started")
+    return db.create_conversation(title="Getting started", desktop_origin=True)
 
 
 def is_starter_conversation(db: Any, conversation_id: str) -> bool:

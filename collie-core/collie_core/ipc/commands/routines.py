@@ -166,11 +166,11 @@ class RoutineCommands:
                 raise ValueError("This routine's plan changed and needs review.")
         conv_key = f"automations.{routine_id}.conversation_id"
         conv_id = str(self.db.get_setting(conv_key, "") or "")
+        if self._turn_busy(conv_id):
+            raise ValueError("This routine is already running.")
         if not conv_id or self.db.get_conversation(conv_id) is None:
             conv_id = str(self.db.create_conversation(f"Routine: {row['name']}")["id"])
             self.db.set_setting(conv_key, conv_id)
-        if conv_id in self._chat_tasks and not self._chat_tasks[conv_id].done():
-            raise ValueError("This routine is already running.")
         run = self.db.create_run(
             trigger_type="manual",
             idempotency_key=f"manual:{routine_id}:{uuid.uuid4().hex}",
@@ -206,8 +206,7 @@ class RoutineCommands:
                 plan_version=int(row["plan_version"]) if row.get("plan_version") else None,
             )
         )
-        self._chat_tasks[conv_id] = task
-        task.add_done_callback(lambda _task, cid=conv_id: self._chat_tasks.pop(cid, None))
+        self._track_chat_task(conv_id, task)
         return {"run": run}
 
     async def _cmd_list_routine_runs(self, connection: ServerConnection, frame: dict) -> dict:
@@ -230,10 +229,10 @@ class RoutineCommands:
         if plan is None or plan.get("status") != "approved":
             raise ValueError("The plan changed and needs review before retrying.")
         conv_id = str(previous.get("conversation_id") or "")
+        if self._turn_busy(conv_id):
+            raise ValueError("This routine is already running.")
         if not conv_id or self.db.get_conversation(conv_id) is None:
             conv_id = str(self.db.create_conversation("Retried routine")["id"])
-        if conv_id in self._chat_tasks and not self._chat_tasks[conv_id].done():
-            raise ValueError("This routine is already running.")
         run = self.db.create_run(
             trigger_type="retry",
             idempotency_key=f"retry:{previous['id']}:{uuid.uuid4().hex}",
@@ -256,6 +255,5 @@ class RoutineCommands:
                 plan_version=int(previous["plan_version"]),
             )
         )
-        self._chat_tasks[conv_id] = task
-        task.add_done_callback(lambda _task, cid=conv_id: self._chat_tasks.pop(cid, None))
+        self._track_chat_task(conv_id, task)
         return {"run": run}

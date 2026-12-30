@@ -92,6 +92,10 @@ DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
         "get_conversation",
         "set_conversation_mode",
         "set_conversation_project",
+        "branch_conversation",
+        "branch_history",
+        "desktop_conversations",
+        "can_branch",
         "list_conversations",
         "rename_conversation",
         "delete_conversation",
@@ -204,7 +208,9 @@ OWNED_TABLES: dict[str, frozenset[str]] = {
             "subagents",
         }
     ),
-    "conversations": frozenset({"conversations", "messages"}),
+    "conversations": frozenset(
+        {"conversations", "messages", "conversation_branches", "branch_request_tombstones"}
+    ),
     "life": frozenset(
         {
             "people",
@@ -231,6 +237,7 @@ FOREIGN_TABLE_REACH: dict[str, dict[str, str]] = {
         "conversations": "create_task_checklist checks the conversation exists before writing",
     },
     "conversations": {
+        "settings": "branch eligibility checks privacy and messenger mappings",
         "approval_requests": "delete_conversation cascades into the conversation's approvals",
         "conversation_review_gates": "delete_conversation cascades into the review gate",
         "plan_change_requests": "delete_conversation cascades into pending plan changes",

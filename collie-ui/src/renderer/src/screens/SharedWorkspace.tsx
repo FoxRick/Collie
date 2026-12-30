@@ -1,3 +1,5 @@
+import { InviteOwner, PasteInvite, ReviewInvite } from './InviteLinks'
+import { usePendingInvite } from '../lib/usePendingInvite'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Archive, Download, RefreshCw, Send, Users, X } from 'lucide-react'
 import {
@@ -93,11 +95,11 @@ export default function SharedWorkspace({
   >([])
   const [installationId, setInstallationId] = useState('')
   const [editing, setEditing] = useState<CollaborationEvent | null>(null)
-  const [inviteAccount, setInviteAccount] = useState('')
-  const [inviteName, setInviteName] = useState('')
+  const invitation = usePendingInvite()
   const [runningSession, setRunningSession] = useState<string | null>(null)
   const mounted = useRef(true)
   const refreshing = useRef(false)
+  const workspaceVersion = useRef(0)
   const readableError = (error: unknown): string =>
     error instanceof Error
       ? error.message
@@ -110,19 +112,24 @@ export default function SharedWorkspace({
   const refresh = useCallback(async () => {
     if (refreshing.current) return
     refreshing.current = true
+    const version = workspaceVersion.current
     try {
       const next = await api.bootstrap()
-      if (!mounted.current) return
+      if (!mounted.current || version !== workspaceVersion.current) return
       setData(next)
       if (next.feature_enabled === false) return
       setSyncError(next.sync_error || '')
       setOrgId((current) => current || next.organizations?.[0]?.id || '')
-      setActive((current) =>
-        current
-          ? next.sessions?.find((session) => session.id === current.id) ||
-            current
-          : null
-      )
+      if (!next.sync_error && next.sessions && activeId.current &&
+          !next.sessions.some(session => session.id === activeId.current)) {
+        activeId.current = null
+        setActive(null)
+        setEvents([])
+        setFiles([])
+        setNotice('This conversation is no longer available.')
+      } else {
+        setActive(current => next.sessions?.find(session => session.id === current?.id) || current)
+      }
       const recovered = await api.listPrivateDrafts()
       if (mounted.current) setSavedDrafts(recovered)
       if (next.sync_error) return
@@ -213,7 +220,18 @@ export default function SharedWorkspace({
     setArchive(null)
     setOfflineArchive(null)
     setEditing(null)
+    setSlackOpen(false)
     setNotice('')
+  }
+  const openJoined = async (id: string): Promise<void> => {
+    const next = await api.bootstrap()
+    const session = next.sessions?.find(item => item.id === id)
+    if (!session || next.sync_error) throw new Error('Reconnect to open this conversation.')
+    if (!mounted.current) return
+    workspaceVersion.current++
+    setData(next)
+    if (next.organizations?.some(org => org.id === session.organization_id)) setOrgId(session.organization_id)
+    choose(session)
   }
   const openArchive = (saved: SavedArchive): void => {
     activeId.current = null
@@ -312,8 +330,10 @@ export default function SharedWorkspace({
     }, 'Verified and saved on this computer. Other participants must verify their copies before cloud deletion.')
   }
   const selectedOrg = data.organizations?.find((org) => org.id === orgId)
-  const members = selectedOrg?.members || []
-  const matches = members.filter((member) =>
+  const directory = active && active.organization_id !== selectedOrg?.id ? [] : selectedOrg?.members || []
+  const participants = active?.members?.filter(m => !m.status || m.status === 'active') || []
+  const members = [...participants, ...directory.filter(m => !active?.members?.some(item => item.id === m.id))]
+  const matches = directory.filter((member) =>
     member.display_name.toLowerCase().includes(query.toLowerCase())
   )
   const currentPrivate =
@@ -348,6 +368,8 @@ export default function SharedWorkspace({
         <div className="shared-card" style={{ margin: 24, padding: 24 }}>
           <h2 role="status">Shared conversations are unavailable right now</h2>
           <p>You can keep using local chats and try sharing again later.</p>
+          {invitation && <p>This invitation needs an eligible pilot account. It will stay here until it expires.{' '}
+            <button onClick={() => void window.account.dismissInvite(invitation)}>Dismiss invitation</button></p>}
           <button className="settings-button" onClick={() => void refresh()}>Try again</button>
           <button className="settings-button" onClick={onBack}>Back to local chat</button>
         </div>
@@ -409,6 +431,8 @@ export default function SharedWorkspace({
       )}
       <div className="shared-grid">
         <aside className="shared-list">
+          {invitation ? <ReviewInvite key={invitation} id={invitation} api={api} open={openJoined} />
+            : <section className="shared-card"><h2>Join a conversation</h2><PasteInvite /></section>}
           {!!data.invites?.length && (
             <section className="shared-card">
               <h2>Invitations</h2>
@@ -544,6 +568,7 @@ export default function SharedWorkspace({
                     )
                     await refresh()
                     if (result.session) choose(result.session)
+                    else if (result.session_id) await openJoined(result.session_id)
                   })
                 }
               >
@@ -551,7 +576,8 @@ export default function SharedWorkspace({
               </button>
             </div>
             {data.sessions
-              ?.filter((session) => session.organization_id === orgId)
+              ?.filter(session => session.organization_id === orgId ||
+                !data.organizations?.some(org => org.id === session.organization_id))
               .map((session) => (
                 <button
                   className={`shared-session ${session.id === active?.id ? 'is-active' : ''}`}
@@ -565,46 +591,6 @@ export default function SharedWorkspace({
                   </small>
                 </button>
               ))}
-          </section>
-          <section className="shared-card">
-            <h2>Invite to organization</h2>
-            <p>
-              Ask the person for the account ID shown in their shared workspace.
-            </p>
-            {data.account?.id && (
-              <small>Your account ID: {data.account.id}</small>
-            )}
-            <input
-              aria-label="Invitee account ID"
-              placeholder="Account ID"
-              value={inviteAccount}
-              onChange={(event) => setInviteAccount(event.target.value)}
-            />
-            <input
-              aria-label="Invitee display name"
-              placeholder="Their name"
-              value={inviteName}
-              onChange={(event) => setInviteName(event.target.value)}
-            />
-            <button
-              className="settings-button"
-              disabled={
-                !orgId || !inviteAccount.trim() || !inviteName.trim() || busy
-              }
-              onClick={() =>
-                void perform(async () => {
-                  await api.inviteOrganization(
-                    orgId,
-                    inviteAccount.trim(),
-                    inviteName.trim()
-                  )
-                  setInviteAccount('')
-                  setInviteName('')
-                }, 'Organization invitation sent. Conversation access requires a separate invitation.')
-              }
-            >
-              Invite person
-            </button>
           </section>
           <section className="shared-card">
             <h2>Local archives</h2>
@@ -674,8 +660,10 @@ export default function SharedWorkspace({
               {active && (
                 <>
                   <p>{lifecycle[active.status] || active.status}</p>
+                  {active.status === 'active' && active.members?.some(m => m.id === data.account?.id && m.role === 'owner') &&
+                    <InviteOwner key={active.id + '/' + active.membership_revision} session={active} api={api} />}
                     <div className="shared-participants" aria-label="Participants">
-                      {active.members?.map((member) => (
+                      {active.members?.filter(m => m.status !== 'revoked').map((member) => (
                         <span className="shared-participant" key={member.id}>
                           <span className="shared-avatar" aria-hidden="true">
                             {member.display_name.slice(0, 1).toUpperCase()}
@@ -688,7 +676,7 @@ export default function SharedWorkspace({
                       <details>
                         <summary>Manage participants</summary>
                         <p>Removing someone revokes cloud access and removes their archive-copy requirement. Existing local copies remain with them.</p>
-                        {active.members.filter(member => member.id !== data.account?.id).map(member => (
+                        {active.members.filter(member => member.id !== data.account?.id && member.status !== 'revoked').map(member => (
                           <button key={member.id} className="settings-button" disabled={busy} onClick={() => void perform(async () => { await api.revokeMember(active.id, member.id); await refresh(); await reconcile(active) })}>
                             Remove {member.display_name}'s access
                           </button>
@@ -709,6 +697,7 @@ export default function SharedWorkspace({
             <div className="shared-actions">
               {active && (
                 <>
+                  {!active.joined_by_link && <>
                   <button
                     className="settings-button"
                     onClick={() => setSlackOpen((value) => !value)}
@@ -728,6 +717,7 @@ export default function SharedWorkspace({
                   >
                     <Archive size={14} /> Archive
                   </button>
+                  </>}
                   <button
                     className="settings-button"
                     disabled={
@@ -738,7 +728,7 @@ export default function SharedWorkspace({
                   >
                     Save verified copy
                   </button>
-                  {active.status !== 'active' && (
+                  {active.status !== 'active' && !active.has_link_members && (
                     <button
                       className="settings-button"
                       disabled={busy}

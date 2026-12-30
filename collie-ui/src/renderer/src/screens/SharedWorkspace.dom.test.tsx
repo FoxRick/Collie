@@ -42,6 +42,10 @@ function facade(
   initial: CollaborationBootstrap = bootstrap()
 ): CollaborationFacade {
   return {
+    copyInvite: vi.fn(),
+    revokeInvite: vi.fn(),
+    previewInvite: vi.fn(),
+    joinInvite: vi.fn(),
     bootstrap: vi.fn().mockResolvedValue(initial),
     createOrganization: vi.fn().mockResolvedValue({}),
     createSession: vi.fn().mockResolvedValue({ session }),
@@ -104,10 +108,10 @@ function facade(
   }
 }
 
-function render(api: CollaborationFacade): HTMLElement {
+function render(api: CollaborationFacade, account = {}): HTMLElement {
   Object.defineProperty(window, 'account', {
     configurable: true,
-    value: { collaboration: api }
+    value: { collaboration: api, ...account }
   })
   const container = document.createElement('div')
   document.body.append(container)
@@ -135,6 +139,45 @@ afterEach(() => {
 })
 
 describe('SharedWorkspace collaboration states', () => {
+  it('requires owner consent to copy and opens a scoped room only after recipient consent', async () => {
+    const room = { ...session, membership_revision: 1, members: [{ ...session.members[0], role: 'owner' }] }
+    const owner = facade(bootstrap({ sessions: [room] }))
+    vi.mocked(owner.copyInvite).mockResolvedValue('2030-01-01')
+    const first = render(owner)
+    await settle()
+    act(() => first.querySelector<HTMLButtonElement>('.shared-session')!.click())
+    await settle()
+    const button = (node: HTMLElement, label: string): HTMLButtonElement =>
+      [...node.querySelectorAll('button')].find(item => item.textContent === label)!
+    expect(first.textContent).not.toContain('account ID')
+    expect(button(first, 'Copy link').disabled).toBe(true)
+    act(() => first.querySelector<HTMLInputElement>('.invite-panel input')!.click())
+    await act(async () => button(first, 'Copy link').click())
+    expect(owner.copyInvite).toHaveBeenCalledWith(room.id, 1, true)
+    await act(async () => button(first, 'Revoke link').click())
+    expect(owner.revokeInvite).toHaveBeenCalledWith(room.id)
+
+    const data = bootstrap({ organizations: [], sessions: [], account: { id: 'member-2', display_name: 'Member' } })
+    const recipient = facade(data)
+    vi.mocked(recipient.previewInvite).mockResolvedValue({ joined: false, receipt: 'review', participants: 1, expires: '2030-01-01' })
+    vi.mocked(recipient.joinInvite).mockImplementation(async () => {
+      vi.mocked(recipient.bootstrap).mockResolvedValue({ ...data, sessions: [room] })
+      return room.id
+    })
+    const dismissInvite = vi.fn()
+    const second = render(recipient, { pendingInvite: vi.fn().mockResolvedValue('ref'), dismissInvite })
+    await settle()
+    expect(button(second, 'Join').disabled).toBe(true)
+    expect(recipient.openSession).not.toHaveBeenCalled()
+    act(() => second.querySelector<HTMLInputElement>('.invite-panel input')!.click())
+    await act(async () => button(second, 'Join').click())
+    expect(recipient.joinInvite).toHaveBeenCalledWith('review', true)
+    expect(recipient.openSession).toHaveBeenCalledWith(room.id)
+    expect(dismissInvite).toHaveBeenCalledWith('ref')
+    expect(second.querySelector('.shared-session')?.textContent).toContain(room.title)
+    expect(second.textContent).not.toContain('Copy link')
+  })
+
   it('offers local chat and recovers after retrying an unavailable service', async () => {
     const api = facade()
     vi.mocked(api.bootstrap).mockResolvedValueOnce({ feature_enabled: false })

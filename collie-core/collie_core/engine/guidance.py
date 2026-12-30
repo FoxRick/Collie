@@ -69,7 +69,12 @@ class DesktopContextBuilder(CollieContextBuilder):
                 transcript, runtime_context_blocks=(), expand_explicit_skills=False
             )
             options["include_memory"] = False
-        return super().build_transcript(transcript, channel=channel, **options)
+        messages = super().build_transcript(transcript, channel=channel, **options)
+        if channel == "collie":
+            from .branching import prepend_evidence
+
+            prepend_evidence(messages)
+        return messages
 
     def _load_bootstrap_files(self, workspace: Path | None = None, *, include_memory=True) -> str:
         # Upstream treats AGENTS.md as project instructions. In Collie it can

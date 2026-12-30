@@ -89,6 +89,10 @@ async def desktop_turn(loop, content, **options):
                 raise ValueError("Commands aren't available in shared chats.")
             await stack.enter_async_context(loop.sessions.shared_private(key))
         elif permission.get("origin") == "chat":
+            if key.startswith("collie:") and hasattr(loop, "branch_db"):
+                from .branching import branch_turn
+
+                await stack.enter_async_context(branch_turn(loop, content, options))
             scope = options.get("workspace_scope") or {}
             if scope.get("access_mode", "restricted") != "restricted":
                 raise ValueError("Desktop workspace access must be restricted")
