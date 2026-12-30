@@ -18,6 +18,7 @@ vi.mock('./process-tree', () => ({ terminateProcessTree: vi.fn() }))
 vi.mock('./core-port', () => ({ freeLoopbackPort: mocks.port, resolveCorePort: mocks.port }))
 vi.mock('./python-environment', async (original) => ({
   ...await original<typeof import('./python-environment')>(),
+  configureWindowsNode: vi.fn(async () => {}),
   inspectDevPythonEnvironment: () => ({ python: 'synthetic-python', error: '' })
 }))
 

@@ -94,6 +94,20 @@ function assertPortableResources() {
   ], { stdio: 'inherit', windowsHide: true })
   if (result.status !== 0) throw new Error('Upstream provenance check failed.')
   if (process.platform === 'win32') {
+    const cache = spawnSync(python, ['-I', '-B', '-c', [
+      'from importlib.util import MAGIC_NUMBER, cache_from_source, source_hash',
+      'from pathlib import Path',
+      'for src in Path("collie_core").rglob("*.py"):',
+      '    header = Path(cache_from_source(str(src))).read_bytes()[:16]',
+      '    if header != MAGIC_NUMBER + (3).to_bytes(4, "little") + source_hash(src.read_bytes()):',
+      '        raise SystemExit(f"Missing or stale checked-hash cache for {src}")'
+    ].join('\n')], { cwd: core, stdio: 'inherit', windowsHide: true })
+    if (cache.status !== 0) throw new Error('Packaged core bytecode check failed.')
+    const probe = spawnSync(python, ['-B', '-m', 'collie_core.services.packaged_probe'], {
+      cwd: core, stdio: 'inherit', windowsHide: true, timeout: 60000,
+      env: { ...process.env, COLLIE_MCP_RUNTIME_ROOT: resolve(resources, 'mcp-runtime') }
+    })
+    if (probe.status !== 0) throw new Error('Packaged MCP runtime verification failed.')
     const native = spawnSync(python, ['-B', '-c',
       'from collie_core.computer.package_check import validate_artifacts; validate_artifacts()'
     ], { cwd: core, stdio: 'inherit', windowsHide: true })

@@ -134,6 +134,10 @@ text-only scope and provider-retention caveat.
 - `src/renderer/` contains the React application and product UI.
 - `scripts/` contains staging, packaging, smoke, and release verification.
 - `electron-builder.yml` defines Windows artifact composition.
+- Windows MCP and browser automation use the same pinned Playwright Node
+  executable under the bundled Python site-packages directory. The separate
+  `mcp-runtime` directory carries the probe server. See
+  [Windows validation](operations/release/release-artifact-validation.md).
 
 ### Feedback intake: `tools/feedback/`
 

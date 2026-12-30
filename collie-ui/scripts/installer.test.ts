@@ -7,6 +7,18 @@ const { load } = createRequire(import.meta.url)('js-yaml')
 const config = load(readFileSync('electron-builder.yml', 'utf8'))
 
 describe('Windows setup', () => {
+  it('keeps the reviewed Playwright Node bytes intact when signing Windows executables', () => {
+    const { WinPackager } = createRequire(import.meta.url)('app-builder-lib')
+    const shouldSign = (file: string): boolean =>
+      WinPackager.prototype.shouldSignFile.call({ platformSpecificBuildOptions: config.win }, file)
+    const driver = 'site-packages/playwright/driver/node.exe'
+    expect(shouldSign('python/Lib/' + driver)).toBe(false)
+    expect(shouldSign(('python/Lib/' + driver).replaceAll('/', '\\'))).toBe(false)
+    for (const file of ['Collie.exe', 'Collie-Setup-test.exe', 'tools/node.exe', 'elevate.exe']) {
+      expect(shouldSign(file)).toBe(true)
+    }
+  })
+
   it('uses the stock per-user installer and launches after interactive setup', () => {
     expect(config.win.target).toContainEqual({ target: 'nsis', arch: ['x64'] })
     expect(config.nsis).toMatchObject({ oneClick: true, perMachine: false, runAfterFinish: true })

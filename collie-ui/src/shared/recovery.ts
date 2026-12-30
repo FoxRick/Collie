@@ -1,9 +1,16 @@
 export const FAILED_UPDATE_COPY =
   'The last update did not start properly. An older version could lose newer chats. Keep your profile and recovery files together. Check for a newer update or contact support. Do not downgrade.'
 
-// Only these host-authored COLLIE_FATAL messages should stop boot retries.
+export const INSTALL_REPAIR_COPY =
+  'A required part of Collie is missing or damaged. Close Collie and run the official installer for this version or a newer one. Keep your profile and chats in place.'
+
+// Only known installation errors and host-authored profile messages stop retries.
 // Never show arbitrary process output in the recovery screen.
 export function profileRecoveryMessage(error: string): string | undefined {
+  if (error === 'I could not verify the bundled Node runtime. Please repair Collie.' ||
+      error === 'Python core not found next to the app.') {
+    return INSTALL_REPAIR_COPY
+  }
   if (error.startsWith('This profile is already open.')) {
     return 'This profile is already open. Close the other Collie window and restart Collie.'
   }

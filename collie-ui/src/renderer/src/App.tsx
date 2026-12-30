@@ -6,7 +6,7 @@ import WelcomeScreen from './screens/WelcomeScreen'
 import AccountOnboarding from './screens/AccountOnboarding'
 import CollieFace from './components/CollieFace'
 import type { AppView } from './lib/navigation'
-import { profileRecoveryMessage } from '../../shared/recovery'
+import { INSTALL_REPAIR_COPY, profileRecoveryMessage } from '../../shared/recovery'
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
 
 // The account gate and model setup can render before the chat workspace loads.
@@ -157,7 +157,9 @@ function SignedInApp(): React.JSX.Element {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
         <CollieFace size={80} />
-        <h1 className="text-lg font-medium">Collie couldn't open this profile</h1>
+        <h1 className="text-lg font-medium">
+          {offlineMessage === INSTALL_REPAIR_COPY ? 'Collie needs repair' : "Collie couldn't open this profile"}
+        </h1>
         <p className="max-w-sm text-center text-sm" role="alert">{offlineMessage}</p>
         {signOutAction}
       </div>
