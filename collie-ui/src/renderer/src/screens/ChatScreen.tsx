@@ -65,7 +65,7 @@ interface TaskTiming {
   completedMs?: number
 }
 
-type FirstTurnEvent = Extract<CollieEvent, { type: 'message' | 'error' | 'thinking' }>
+type FirstTurnEvent = Extract<CollieEvent, { type: 'message' | 'error' | 'thinking' | 'artifact' }>
 
 function isTerminalThinking(state: ThinkingState['state']): boolean {
   return ['done', 'idle', 'error'].includes(state)
@@ -710,7 +710,7 @@ export default function ChatScreen({
     // before the send receipt identifies which chat owns the blank view.
     if (
       firstEvents.current &&
-      (event.type === 'message' || event.type === 'error' ||
+      (event.type === 'message' || event.type === 'error' || event.type === 'artifact' ||
         (event.type === 'thinking' && isTerminalThinking(event.state))) &&
       event.conversation_id
     ) {
@@ -820,8 +820,6 @@ export default function ChatScreen({
       setErrorText('')
       setProviderRecovery(false)
       const conversationId = activeIdRef.current
-      // A first send can acquire its chat ID before the acknowledgement.
-      // Only navigation invalidates this request's right to change the view.
       const token = loadTokenRef.current
       if (isWorkActive && conversationId) {
         try {
@@ -863,6 +861,9 @@ export default function ChatScreen({
       setStreaming(true)
       const pending: FirstTurnEvent[] | null = conversationId ? null : []
       firstEvents.current = pending
+      // A remounted composer can start another blank chat without navigating.
+      // Only the latest first send may adopt its chat ID or display an error.
+      const ownsView = (): boolean => token === loadTokenRef.current && firstEvents.current === pending
       try {
         const { conversation_id, command_handled } = await collieClient.chat(
           conversationId,
@@ -872,7 +873,7 @@ export default function ChatScreen({
           currentProject || undefined,
           fileAccessScope
         )
-        if (token === loadTokenRef.current && activeIdRef.current !== conversation_id) {
+        if (ownsView() && activeIdRef.current !== conversation_id) {
           if (command_handled) {
             await openConversation(conversation_id)
           } else {
@@ -895,7 +896,7 @@ export default function ChatScreen({
             return next
           })
         }
-        if (token !== loadTokenRef.current) return false
+        if (!ownsView()) return false
         setStreaming(false)
         setErrorText(e instanceof Error ? e.message : String(e))
         setPortraitThinking({

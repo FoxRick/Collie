@@ -290,33 +290,83 @@ describe('ChatScreen starter-conversation opening', () => {
       root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
     })
     await act(async () => desktopAction?.({ type: 'open-chat', conversationId: 'A' }))
-    let acknowledge!: () => void
-    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
-      acknowledge = () => resolve({ conversation_id: 'A' })
-    }))
-    let accepted!: Promise<boolean>
-    act(() => { accepted = hooks.input().onSend('Old request', []) })
+    const acknowledge = deferSend('A', 'Old request')
     await act(async () => desktopAction?.({ type: 'new-chat' }))
     const echo = () => hooks.listener()({ type: 'message', conversation_id: 'A', message: {
       id: 'sent', conversation_id: 'A', role: 'user', content: 'Old request', created_at: starterConversation.created_at
     } })
     if (order === 'before') await act(async () => echo())
-    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    await acknowledge()
     if (order === 'after') await act(async () => echo())
     expect(container.querySelector('h1')?.textContent).toBe('New conversation')
     expect(container.textContent).not.toContain('Old request')
+  })
+
+  function deferSend(id: string, text: string): () => Promise<void> {
+    let acknowledge!: () => void
+    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
+      acknowledge = () => resolve({ conversation_id: id })
+    }))
+    let accepted!: Promise<boolean>
+    act(() => { accepted = hooks.input().onSend(text, []) })
+    return async () => {
+      await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    }
+  }
+
+  it.each(['older', 'newer'])('keeps only the latest first send when the %s receipt arrives first', async (first) => {
+    const render = async (view: 'chat' | 'settings') => {
+      await act(async () => {
+        root.render(<ChatScreen activeView={view} onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+      })
+    }
+    await render('chat')
+    const older = deferSend('A', 'Old request')
+    await render('settings')
+    await render('chat')
+    const newer = deferSend('B', 'New request')
+    for (const id of ['A', 'B']) {
+      await act(async () => hooks.listener()({ type: 'message', conversation_id: id, message: {
+        id, conversation_id: id, role: 'user', content: id === 'A' ? 'Old request' : 'New request',
+        created_at: starterConversation.created_at
+      } }))
+    }
+    await (first === 'older' ? older() : newer())
+    await (first === 'older' ? newer() : older())
+    expect(container.textContent).toContain('New request')
+    expect(container.textContent).not.toContain('Old request')
+    expect(window.collie.setDesktopMenu).toHaveBeenLastCalledWith({ conversations: [], activeId: 'B' })
+  })
+
+  it('opens only the acknowledged chat’s early deliverable after the first user echo', async () => {
+    await act(async () => {
+      root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
+    })
+    const acknowledge = deferSend('fresh', 'Make a report')
+    await act(async () => {
+      const emit = hooks.listener()
+      emit({ type: 'message', conversation_id: 'fresh', message: {
+        id: 'request', conversation_id: 'fresh', role: 'user', content: 'Make a report',
+        created_at: starterConversation.created_at
+      } })
+      for (const id of ['background', 'fresh']) {
+        emit({ type: 'artifact', conversation_id: id, artifact: {
+          id, title: id + ' report', kind: 'document', path: '', size_bytes: 42,
+          created_at: 1, status: 'ready', version: 1
+        } })
+      }
+    })
+    expect(container.querySelector('.things-panel')).toBeNull()
+    await acknowledge()
+    expect(container.querySelector('.things-panel')?.textContent).toContain('fresh report')
+    expect(container.textContent).not.toContain('background report')
   })
 
   it('only adopts the acknowledged first chat with its own early echo', async () => {
     await act(async () => {
       root.render(<ChatScreen activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />)
     })
-    let acknowledge!: () => void
-    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
-      acknowledge = () => resolve({ conversation_id: 'fresh' })
-    }))
-    let accepted!: Promise<boolean>
-    act(() => { accepted = hooks.input().onSend('First message', []) })
+    const acknowledge = deferSend('fresh', 'First message')
     for (const id of ['background', 'fresh']) {
       await act(async () => hooks.listener()({ type: 'message', conversation_id: id, message: {
         id, conversation_id: id, role: 'user', content: id === 'fresh' ? 'First message' : 'Unrelated',
@@ -324,7 +374,7 @@ describe('ChatScreen starter-conversation opening', () => {
       } }))
       expect(container.textContent).not.toContain('Unrelated')
     }
-    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    await acknowledge()
     expect(window.collie.setDesktopMenu).toHaveBeenLastCalledWith({ conversations: [], activeId: 'fresh' })
     expect(container.textContent).toContain('First message')
   })
@@ -338,12 +388,7 @@ describe('ChatScreen starter-conversation opening', () => {
     await act(async () => {
       root.render(<ChatScreen activeView="chat" onNavigate={navigate} onRedoOnboarding={vi.fn()} />)
     })
-    let acknowledge!: () => void
-    hooks.client.chat.mockReturnValueOnce(new Promise(resolve => {
-      acknowledge = () => resolve({ conversation_id: 'fresh' })
-    }))
-    let accepted!: Promise<boolean>
-    act(() => { accepted = hooks.input().onSend('First message', []) })
+    const acknowledge = deferSend('fresh', 'First message')
     await act(async () => {
       const emit = hooks.listener()
       emit({ type: 'message', conversation_id: 'fresh', message: {
@@ -355,7 +400,7 @@ describe('ChatScreen starter-conversation opening', () => {
         recovery_action: 'open_provider_settings' })
     })
     expect(container.textContent).not.toContain('Check your provider')
-    await act(async () => { acknowledge(); expect(await accepted).toBe(true) })
+    await acknowledge()
     expect(container.textContent).toContain('First message')
     expect(hooks.input().busy).toBe(id !== 'fresh')
     const recovery = [...container.querySelectorAll('button')].find(b => b.textContent === 'Open provider settings')
