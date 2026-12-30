@@ -1,10 +1,15 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CollieMessage } from '../lib/ipc'
+import type { CollieMessage, Conversation } from '../lib/ipc'
 import { useT } from '../lib/i18n'
 import MessageBubble from './MessageBubble'
 import { stableMarkdownStreamText, visibleStreamText } from '../lib/stream'
 
 interface Props {
+  branch?: Conversation['branch']
+  branches?: Conversation[]
+  branchBlock?: string
+  firstOrdinal?: number
+  onBranch?: (message: CollieMessage) => void
   messages: CollieMessage[]
   streamText: string
   streaming?: boolean
@@ -15,7 +20,7 @@ interface Props {
 // Long conversations render in windows so the DOM stays light (Step 49).
 const WINDOW_SIZE = 40
 
-function MessageList({ messages, streamText, streaming = false, activityLabel, cardPreview }: Props): React.JSX.Element {
+function MessageList({ branch, branches, branchBlock, firstOrdinal, onBranch, messages, streamText, streaming = false, activityLabel, cardPreview }: Props): React.JSX.Element {
   const endRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const jumpRequested = useRef(false)
@@ -138,14 +143,47 @@ function MessageList({ messages, streamText, streaming = false, activityLabel, c
             tabIndex={-1}
             id={index < end - start ? `source-${msg.id}` : undefined}
             onClickCapture={msg.card_type ? () => retainCard(msg.id) : undefined}
-          ><MessageBubble
+          >
+          {firstOrdinal && firstOrdinal > 1 && msg.copied_ordinal === firstOrdinal && (
+            <p className="text-xs text-center">Using recent context from here</p>
+          )}
+          {msg.copied_ordinal ? (
+            <div className={`message-row message-row--${msg.role}`}>
+              <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div className="message-bubble max-w-[80%] whitespace-pre-wrap break-words px-4 py-3 text-[15px] leading-relaxed">{msg.content}</div>
+              </div>
+            </div>
+          ) : <MessageBubble
             role={msg.role}
             content={msg.content}
             cardType={msg.card_type}
             cardData={msg.card_data}
             attachments={msg.attachments}
             taskState={msg.task_state}
-          /></div>
+          />}
+          {(msg.branchable || branches?.some(c => c.branch?.anchor_id === msg.id)) && (
+            <details className="mt-1 ml-3 text-xs" style={{ color: 'var(--collie-text-muted)' }}>
+              <summary className="cursor-pointer w-fit rounded px-1 py-1" aria-label="More actions for this reply">More</summary>
+              <div className="flex flex-wrap items-center gap-3 p-2">
+                {msg.branchable && onBranch && <button type="button" disabled={!!branchBlock}
+                  className="rounded border px-3 py-1 disabled:opacity-60" onClick={() => onBranch(msg)}>
+                  Branch from here
+                </button>}
+                {branchBlock && msg.branchable && <span>{branchBlock}</span>}
+                {branches?.filter(c => c.branch?.anchor_id === msg.id).map(c =>
+                  <a className="underline" key={c.id} href={`#chat/${c.id}/`}>{c.title}</a>)}
+              </div>
+            </details>
+          )}
+          {branch && msg.copied_ordinal === branch.copied_count && (
+            <div className="my-4 border-t pt-3 text-center text-xs" style={{ borderColor: 'var(--collie-border)', color: 'var(--collie-text-muted)' }}>
+              {branch.parent_id
+                ? <a className="underline" href={`#chat/${branch.parent_id}/${branch.anchor_id}`}>View original reply · {branch.parent_title}</a>
+                : 'Original unavailable'}
+              {branch.omitted_count > 0 && <p className="mt-1">This copy leaves out {branch.omitted_count} {branch.omitted_count === 1 ? 'item' : 'items'}.</p>}
+            </div>
+          )}
+          </div>
         ))}
         {hasNewer && (
           <button type="button" className="mx-auto rounded-full border px-4 py-1.5 text-xs font-medium"

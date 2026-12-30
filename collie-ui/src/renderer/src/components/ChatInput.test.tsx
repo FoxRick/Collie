@@ -345,6 +345,26 @@ describe('ChatInput compose command listener', () => {
     expect(output).toContain('data:image/png;base64,thumbnail')
   })
 
+  it('explains parallel usage and blocks attached files before sending', async () => {
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      setTimeout: vi.fn(() => 1), clearTimeout: vi.fn()
+    }))
+    vi.stubGlobal('document', new EventTarget())
+    const send = vi.fn().mockResolvedValue(true)
+    const props = submissionProps(send)
+    hooks.beginRender()
+    expect(JSON.stringify(ChatInput(props))).not.toContain('parallel-hint')
+    hooks.setState(0, '/parallel one | two')
+    hooks.setState(1, [{ name: 'test.txt', mime: 'text/plain', size: 1, data_url: 'data:,' }])
+    hooks.beginRender()
+    const output = ChatInput(props)
+    expect(JSON.stringify(output)).toContain('Extra model usage')
+    const click = findElementByAriaLabel(output, 'chat.send').props.onClick as () => void
+    click()
+    await Promise.resolve()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('keeps the draft until the engine accepts the submission', async () => {
     const eventTarget = Object.assign(new EventTarget(), {
       setTimeout: vi.fn(() => 1),

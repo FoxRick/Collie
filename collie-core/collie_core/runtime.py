@@ -160,6 +160,7 @@ class CollieRuntime:
         )
 
         self.loop: Any = None
+        self._parallel_slots = asyncio.Semaphore(3)
         self._loop_task: asyncio.Task | None = None
         self._outbound_task: asyncio.Task | None = None
         self._reminder_task: asyncio.Task | None = None
@@ -246,6 +247,9 @@ class CollieRuntime:
 
         bind_cross_session(self.ipc.cross_session)
         self.ipc.approval_broker = self.approvals
+        self.ipc.session_busy = lambda cid: bool(
+            self.loop and self.loop.session_busy(desktop_session_key(cid))
+        )
         from collie_core.browser import BrowserService
         from collie_core.tools.browser import bind_browser_service
 
@@ -355,6 +359,8 @@ class CollieRuntime:
             skills=self.skills,
             telemetry_hook=create_telemetry_hook_factory(self.db),
         )
+        loop.branch_db = self.db
+        loop.branch_ipc = self.ipc
 
         loop.collie_messengers = self.messengers
         return loop
@@ -1630,6 +1636,25 @@ class CollieRuntime:
                 "Perform the task here; do not create or request another chat.\n\n" + content
             )
         usage = ChatUsage()
+        if tasks := (message_metadata or {}).get("parallel_tasks"):
+            from collie_core.engine.parallel import parallel_turn
+
+            try:
+                return await parallel_turn(
+                    self.loop,
+                    tasks,
+                    session_key=session_key,
+                    channel=channel,
+                    chat_id=target_chat_id,
+                    content=content,
+                    slots=self._parallel_slots,
+                    progress=on_progress,
+                    usage=usage,
+                    approvals=self.approvals,
+                )
+            finally:
+                self._record_chat_usage(default_provider, usage)
+
         outbound = await desktop_turn(
             self.loop,
             content,
@@ -1668,6 +1693,10 @@ class CollieRuntime:
                 else None
             ),
         )
+        self._record_chat_usage(default_provider, usage)
+        return outbound
+
+    def _record_chat_usage(self, default_provider, usage: ChatUsage) -> None:
         if default_provider:
             try:
                 self.db.record_usage(
@@ -1680,7 +1709,6 @@ class CollieRuntime:
                 # The provider row may have been deleted mid-turn; never let
                 # usage bookkeeping fail the turn.
                 logger.warning("Could not record chat usage")
-        return outbound
 
     async def _run_shared_chat(
         self,

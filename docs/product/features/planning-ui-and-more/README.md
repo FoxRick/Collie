@@ -3,6 +3,22 @@
 **Status:** accepted feature specification; implemented
 **Date:** 2026-08-01
 
+## Parallel text tasks
+
+In a desktop chat, choose Parallel agents and describe one goal for Collie to split.
+To assign specific tasks, type
+`/parallel Draft a picnic menu | Suggest outdoor games`. Give each helper
+a self-contained task. Use two to four tasks and at most 6,000 characters
+in total. Each helper sees its own text only. Only local arithmetic is available. Files, other tools, chat history,
+and actions requiring approval are unavailable. Ordinary messages keep the
+usual single-turn behavior.
+
+Progress identifies tasks by their position in the command. Stop cancels
+the whole batch. A failed task gets one automatic retry. Collie combines
+the finished work into one reply and identifies any missing tasks. If
+combining fails, the finished drafts appear in order. Extra model usage
+counts toward the conversation's provider usage.
+
 ## Decision
 
 Collie will automatically show a small, live checklist for genuinely multi-step

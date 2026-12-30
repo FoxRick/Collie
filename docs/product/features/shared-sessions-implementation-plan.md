@@ -164,7 +164,9 @@ events; runs/leases; devices; quota counters/reservations; archive manifests/rec
 inbox/outbox and tombstones. Store shared files in a private bucket with matching
 authorization. Add composite constraints preventing cross-organization references.
 
-Use existing account IDs. Organization membership permits directory discovery,
+Use verified account IDs internally. Owners share [single-use invitation
+links](../../engineering/architecture/shared-sessions.md#invite-links-in-the-disabled-pilot)
+without exchanging identifiers. Organization membership permits directory discovery,
 not every chat. Enforce accepted session membership on content and realtime. Keep
 privileged fields, generated messages, run claims and archive receipts out of
 unrestricted client writes. Use explicit database grants plus RLS. Never expose

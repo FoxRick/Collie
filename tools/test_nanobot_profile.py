@@ -245,7 +245,7 @@ class ProfileTests(unittest.TestCase):
             )
         with closing(sqlite3.connect(self.home / "collie.db")) as db:
             self.assertEqual(
-                db.execute("SELECT version FROM schema_version").fetchone(), (18,)
+                db.execute("SELECT version FROM schema_version").fetchone(), (19,)
             )
             self.assertEqual(
                 db.execute("SELECT title FROM conversations").fetchone(), ("original",)
@@ -255,6 +255,30 @@ class ProfileTests(unittest.TestCase):
                 ("2020-01-02 03:04:05",),
             )
 
+    def test_active_v18_profile_upgrades_without_replaying_legacy_conversion(self):
+        from collie_core.engine.profile import lock_profile
+
+        self.older_desktop(18)
+        # Simulate first launch on the previous build, before schema 19 existed.
+        with patch.object(CollieDB, "_migrate", return_value=None):
+            with CollieDB(self.home / "collie.db") as db:
+                self.assertEqual(db.schema_version, 18)
+                owner = prepare_profile(db, self.workspace)
+                original_sessions = owner.sessions_root
+                owner.close()
+        lock = lock_profile(self.home)
+        try:
+            with CollieDB(self.home / "collie.db") as db:
+                self.assertEqual(db.schema_version, 19)
+                owner = prepare_profile(db, self.workspace, lock=lock)
+                try:
+                    self.assertEqual(db.list_conversations()[0]["title"], "original")
+                    self.assertEqual(owner.sessions_root, original_sessions)
+                finally:
+                    owner.close()
+        finally:
+            lock.release()
+
     def test_v16_pre_activation_rollback_restores_original_schema(self):
         from collie_core.engine.profile import lock_profile
 
@@ -262,7 +286,7 @@ class ProfileTests(unittest.TestCase):
         lock = lock_profile(self.home)
         try:
             with CollieDB(self.home / "collie.db") as db:
-                self.assertEqual(db.schema_version, 18)
+                self.assertEqual(db.schema_version, 19)
                 prepare_profile(
                     db, self.workspace, action="rollback", lock=lock
                 ).close()
@@ -275,7 +299,7 @@ class ProfileTests(unittest.TestCase):
         from collie_core.engine.profile import lock_profile
 
         self.older_desktop(10)
-        for version in (19, 0, 9):
+        for version in (20, 0, 9):
             with closing(sqlite3.connect(self.home / "collie.db")) as db, db:
                 db.execute("UPDATE schema_version SET version=?", (version,))
             with self.assertRaises(ProfileRecoveryError):
@@ -303,6 +327,11 @@ class ProfileTests(unittest.TestCase):
         self.db.create_conversation(conv_id="old")
         self.legacy()
         with self.db._conn as connection:
+            connection.execute("DROP TABLE conversation_branches")
+            connection.execute("DROP TABLE branch_request_tombstones")
+            connection.execute("DROP INDEX copied_order")
+            connection.execute("ALTER TABLE messages DROP COLUMN copied_ordinal")
+            connection.execute("ALTER TABLE conversations DROP COLUMN desktop_origin")
             connection.execute("DROP TABLE usage_hourly")
             connection.execute("UPDATE schema_version SET version=17")
             if creator:

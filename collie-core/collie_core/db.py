@@ -670,6 +670,23 @@ CREATE TABLE usage_hourly (
 );
 """
 
+_SCHEMA_V19 = """
+ALTER TABLE conversations ADD COLUMN desktop_origin INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN copied_ordinal INTEGER;
+CREATE UNIQUE INDEX copied_order ON messages(conversation_id, copied_ordinal)
+    WHERE copied_ordinal IS NOT NULL;
+CREATE TABLE conversation_branches (
+    child_id TEXT PRIMARY KEY REFERENCES conversations(id),
+    parent_id TEXT REFERENCES conversations(id),
+    anchor_id TEXT REFERENCES messages(id),
+    copied_count INTEGER NOT NULL CHECK(copied_count > 0),
+    omitted_count INTEGER NOT NULL,
+    request_id TEXT NOT NULL UNIQUE
+);
+CREATE INDEX branch_children ON conversation_branches(parent_id, anchor_id);
+CREATE TABLE branch_request_tombstones (request_id TEXT PRIMARY KEY);
+"""
+
 # Ordered migrations: index 0 == schema version 1, etc.
 _MIGRATIONS: list[str] = [
     _SCHEMA_V1,
@@ -690,6 +707,7 @@ _MIGRATIONS: list[str] = [
     _SCHEMA_V16,
     _SCHEMA_V17,
     _SCHEMA_V18,
+    _SCHEMA_V19,
 ]
 
 
@@ -792,11 +810,10 @@ class CollieDB(
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
+                self._conn.commit()
             except BaseException:
                 self._conn.rollback()
                 raise
-            else:
-                self._conn.commit()
 
     def _rows(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         with self._lock:
@@ -2121,6 +2138,8 @@ class CollieDB(
             # messages (FK -> conversations), and plans/runs must go first so no
             # foreign-key violation aborts the wipe halfway.
             tables = [
+                "conversation_branches",
+                "branch_request_tombstones",
                 "product_metrics_daily",
                 "product_metrics_source",
                 "task_checklist_steps",

@@ -195,6 +195,10 @@ body {
 .shared-header h1 { display: flex; align-items: center; gap: 9px; margin: 12px 0 4px; font-size: 1.35rem; letter-spacing: -0.03em; }
 .shared-header p { max-width: 650px; margin: 0; color: var(--collie-text-muted); font-size: .82rem; }
 .shared-grid { display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); gap: 18px; width: min(1180px, 100%); margin: 0 auto; padding: 20px 24px 34px; }
+.invite-panel { font-size: .82rem; line-height: 1.5; overflow-wrap: anywhere; }
+.invite-panel summary { cursor: pointer; font-weight: 600; }
+.invite-panel label, .invite-panel p { display: block; margin: 8px 0; }
+.invite-panel button { margin: 6px 6px 0 0; }
 .shared-list { display: grid; align-content: start; gap: 14px; }
 .shared-card { border: 1px solid var(--collie-border); border-radius: 14px; background: var(--collie-surface); box-shadow: var(--shadow-sm); padding: 15px; }
 .shared-card h2 { margin: 0; font-size: .88rem; }
@@ -2090,6 +2094,7 @@ button {
 }
 
 .chat-transcript { position: relative; overscroll-behavior: contain; }
+.parallel-hint { margin: 4px 12px 8px; color: var(--muted); font-size: 0.8125rem; }
 .chat-activity { padding: 10px 4px; min-height: 38px; }
 .chat-jump-latest {
   position: sticky;

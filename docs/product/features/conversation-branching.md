@@ -1,6 +1,24 @@
 # Branch a personal conversation
 
-**Status** — Draft proposal for review. No command, migration or UI ships with this document.
+**Status** — Implemented for desktop preview, off by default. Set
+`COLLIE_BRANCHING=1` in the desktop launch environment to enable creation.
+Schema 19 installs on upgrade. Reading, deleting and continuing existing
+branches work with the flag off. Do not downgrade a database with copies.
+
+Only persisted personal desktop chats created with recorded desktop origin
+qualify. Pre-upgrade chats have no verified origin and stay ineligible.
+The core requests a one-time approval under Ask. Switching back to an ordinary chat restores its saved folder selection.
+Send or clear composer drafts and files before branching. After a lost
+response, **Retry branch** reuses the saved request ID. Check Recents before
+dismissing an unresolved request.
+
+The local copy can outlive a deleted or newly private source. A copied
+message is plain text even when it contains Markdown. New turns use current
+personal memory and settings. For an explicit cross-chat lookup, start a
+new request with wording such as “Search previous chats” or “Read my other
+conversations”. This preview recognizes a limited set of English requests.
+The release checklist below still requires packaged Windows verification
+and review of retention, eligibility and limits.
 
 ## What the user gets
 
@@ -29,9 +47,7 @@ automatic branching by tools and shared-session branching.
    “This saves a separate copy of the conversation text up to this reply.
    Files and interactive cards stay here. Deleting this chat later won't
    delete the copy. Actions already taken still count.” Offer **Cancel**
-   and **Create branch**. Restore focus on cancel. Keep the original draft
-   and attachments with the original chat. If draft preservation is unavailable,
-   require the user to send or clear the draft first.
+   and **Create branch**. Restore focus on cancel. Require the user to send or clear the draft and attachments first.
 3. Disable repeat submission, announce progress and wait for commit.
    [ChatScreen](../../../collie-ui/src/renderer/src/screens/ChatScreen.tsx)
    refreshes the list and uses openConversation with the new ID and no
@@ -58,14 +74,14 @@ readable even if every ancestor disappears.
 There are two histories. [IPC](../../../collie-core/collie_core/ipc/server.py)
 reads SQLite for display and can refresh shopping cards from live data.
 [Runtime](../../../collie-core/collie_core/runtime.py) routes desktop turns
-through process_direct, while the [engine](../../../collie-core/nanobot/agent/loop.py)
+through process_direct, while the [engine](../../../collie-core/collie_core/engine/turns.py)
 loads session history for model input. Copying only database rows would leave
 the model unaware of the branch. Cloning the engine session could include
 later turns, tool traffic and summaries. The existing
 [handoff](cross-session-context.md) starts work immediately from a brief.
 Keep that behavior separate.
 
-## Proposed core contract
+## Core contract
 
 Add a typed branchConversation call to the [renderer client](../../../collie-ui/src/renderer/src/lib/ipc.ts)
 and register branch_conversation on the existing desktop IPC path. Accept only
@@ -73,7 +89,7 @@ source_conversation_id, through_message_id and a fresh request_id (UUID per
 confirmation). Return the committed conversation, copied text count and
 omitted item count. Never accept transcript text, target IDs, scope or session
 state from the caller. Extend list/get responses with a small branch descriptor
-and eligible anchor IDs, resolving links only for accessible rows. Keep
+and mark eligible saved messages with `branchable`, resolving links only for accessible rows. Keep
 lineage local and out of model input, sync, telemetry and diagnostic logs.
 
 - Require an explicit local user gesture and the central reversible local-write
@@ -105,7 +121,7 @@ lineage local and out of model input, sync, telemetry and diagnostic logs.
   a notice. Render copied content as inert text, including file links and
   embedded image URLs. Never hydrate controls or fetch media from that text.
   Drop tool fields, task snapshots, token counts and all other metadata.
-  Propose initial limits of 500 scanned rows and 1 MiB of UTF-8 text, enforced
+  Enforce limits of 500 scanned rows and 1 MiB of UTF-8 text, enforced
   during reading. Reject larger copies with an earlier-reply suggestion.
   Nested branches copy the immediate transcript once, renumbering ordinals.
 - Make copied rows visible in the child transcript and explicit child
@@ -119,8 +135,9 @@ On each desktop turn, load the child's ordered copied rows locally. At initial
 message assembly prepend them to child session history as quoted, role-labelled
 historical evidence in a separate user-context message. Use a fixed instruction
 that only the new request can initiate work. Never insert transcript text into
-the system prompt. Include the extra message in the engine's save-skip count
-and exclude it from early saves, checkpoints and consolidation. Only new turns
+the system prompt. The [branch adapter](../../../collie-core/collie_core/engine/branching.py) inserts
+the extra message during transcript assembly so it stays out of early saves,
+checkpoints and consolidation. Only new turns
 belong in collie:<child_id>. This avoids a second durable write at creation
 and works on cold start. Verify the same boundary on retry and continuation.
 
@@ -158,8 +175,8 @@ records, routines, connector handles or handoff reservations.
 | Child deletion | Apply normal cancellation and session cleanup, detach descendants and remove its lineage. Retain a content-free request UUID tombstone atomically so late retries cannot recreate it. |
 
 For a detached parent, return unavailable on replay and direct the user to
-Recents. Never infer ancestry by matching titles. Making a source private
-later must hide its links and warn that existing copies remain independent.
+Recents. Never infer ancestry by matching titles. The confirmation warns that copies survive later privacy changes.
+Private chats lose their lineage links on refresh.
 
 ## Verification and rollout
 

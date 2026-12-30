@@ -140,6 +140,16 @@ _IPC_SETTABLE_SETTINGS = {
 _ALLOWED_ORIGIN_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
+def _branchable(message: dict) -> bool:
+    return bool(
+        message.get("id")
+        and message.get("role") == "assistant"
+        and (message.get("content") or "").strip()
+        and message.get("card_type") is None
+        and message.get("card_data") is None
+    )
+
+
 def _public_error_message(
     error: object,
     *,
@@ -315,6 +325,10 @@ class CollieIPCServer(
         self._temporary_tasks: dict[str, asyncio.Task] = {}
         self._clients: set[ServerConnection] = set()
         self._server: Any = None
+        self._branching: dict[str, tuple[str, str, asyncio.Task]] = {}
+        self._command_sources: dict[asyncio.Task, str] = {}
+        self.session_busy: Callable[[str], bool] | None = None
+        self._branch_scopes: dict[str, dict] = {}
         self._chat_tasks: dict[str, asyncio.Task] = {}
         self._chat_commands: dict[asyncio.Task, str] = {}
         self._turns: dict[asyncio.Task, _TurnState] = {}
@@ -365,6 +379,7 @@ class CollieIPCServer(
             + list(self._chat_commands)
             + list(self._background_tasks)
             + list(self._command_tasks)
+            + [pending[2] for pending in self._branching.values()]
         )
         oauth_tasks = list(self._oauth_worker_tasks)
         self._chat_tasks.clear()
@@ -397,6 +412,14 @@ class CollieIPCServer(
             logger.debug("IPC send failed; dropping client")
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
+        if (
+            payload.get("type") == "message"
+            and os.getenv("COLLIE_BRANCHING") == "1"
+            and self.db.can_branch(payload.get("conversation_id"))
+        ):
+            message = payload["message"]
+            if _branchable(message):
+                payload = {**payload, "message": {**message, "branchable": True}}
         raw = json.dumps(payload, ensure_ascii=False)
         for connection in list(self._clients):
             try:
@@ -531,6 +554,7 @@ class CollieIPCServer(
                 except (TypeError, ValueError):
                     pass
                 if kind in {
+                    "branch_conversation",
                     "browser_action",
                     "computer_action",
                     "native_control",
@@ -542,7 +566,20 @@ class CollieIPCServer(
                     "reconnect_connector",
                     "remove_connector",
                 }:
+                    cid = str(decoded.get("conversation_id") or "")
+                    if cid in self._branching:
+                        await self._send(
+                            connection,
+                            {
+                                "type": "error",
+                                "id": decoded.get("id"),
+                                "message": "Wait for the branch to finish.",
+                            },
+                        )
+                        continue
                     task = asyncio.create_task(self._handle_frame(connection, raw))
+                    self._command_sources[task] = cid
+                    task.add_done_callback(self._command_sources.pop)
                     self._command_tasks.add(task)
                     task.add_done_callback(self._command_tasks.discard)
                 else:
@@ -675,17 +712,79 @@ class CollieIPCServer(
 
     async def _cmd_new_conversation(self, connection: ServerConnection, frame: dict) -> dict:
         self._require_open_profile()
-        conversation = self.db.create_conversation(str(frame.get("title") or "New chat"))
+        conversation = self.db.create_conversation(
+            str(frame.get("title") or "New chat"), desktop_origin=True
+        )
         self.db.set_conversation_mode(str(conversation["id"]), "execute")
         conversation["execution_mode"] = "execute"
         return conversation
 
+    async def _cmd_branch_conversation(self, connection: ServerConnection, frame: dict) -> dict:
+        from collie_core.permissions.broker import PermissionDeniedError
+        from collie_core.permissions.models import Effect, ExecutionContext, PermissionRequest, Risk
+
+        fields = {"source_conversation_id", "through_message_id", "request_id"}
+        if (
+            os.getenv("COLLIE_BRANCHING") != "1"
+            or frame.keys() - fields - {"type", "id"}
+            or not all(isinstance(frame.get(k), str) and frame[k] for k in fields)
+        ):
+            raise ValueError("Branching is unavailable.")
+        cid = frame["source_conversation_id"]
+        anchor, request = frame["through_message_id"], frame["request_id"]
+        active = self._branching.get(cid)
+        if active and active[:2] == (anchor, request):
+            return await asyncio.shield(active[2])
+        if (
+            active
+            or self._turn_busy(cid)
+            or cid in self._chat_commands.values()
+            or cid in self._command_sources.values()
+            or (self.session_busy and self.session_busy(cid))
+            or (self._subagents_running and self._subagents_running(cid))
+        ):
+            raise ValueError("Finish the current work and approvals first.")
+        broker = self.approval_broker
+        if broker is None:
+            raise ValueError("Branch creation requires approval.")
+
+        async def approve_and_copy():
+            context = ExecutionContext(conversation_id=cid, origin="desktop")
+            permission = PermissionRequest(
+                "conversation.branch",
+                cid,
+                Risk.LOCAL_WRITE,
+                "Save a separate local copy of this chat through the selected reply",
+                reversible=True,
+                redacted_parameters={"through_message_id": anchor},
+            )
+            try:
+                await broker.authorize_request(context, permission, request)
+            except PermissionDeniedError as exc:
+                raise ValueError(str(exc)) from exc
+            if broker.evaluator.evaluate(context, permission).effect == Effect.DENY:
+                raise ValueError("Branch creation is no longer allowed.")
+            write = asyncio.create_task(
+                asyncio.to_thread(self.db.branch_conversation, cid, anchor, request)
+            )
+            try:
+                return await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write  # The SQLite worker must finish before shutdown closes the database.
+                raise
+
+        task = asyncio.create_task(approve_and_copy())
+        self._branching[cid] = (anchor, request, task)
+        task.add_done_callback(lambda _: self._branching.pop(cid, None))
+        return await asyncio.shield(task)
+
     async def _cmd_list_conversations(self, connection: ServerConnection, frame: dict) -> dict:
         return {
+            "branching_enabled": os.getenv("COLLIE_BRANCHING") == "1",
             "conversations": await asyncio.to_thread(
-                self.db.list_conversations,
+                self.db.desktop_conversations,
                 bool(frame.get("include_archived")),
-            )
+            ),
         }
 
     async def _cmd_list_things(self, connection: ServerConnection, frame: dict) -> dict:
@@ -729,6 +828,10 @@ class CollieIPCServer(
                     for item in items:
                         if isinstance(item, dict) and item.get("id") in checked:
                             item["done"] = checked[item["id"]]
+        if os.getenv("COLLIE_BRANCHING") == "1" and self.db.can_branch(conv_id):
+            for message in messages:
+                if _branchable(message):
+                    message["branchable"] = True
         return {"messages": messages}
 
     async def _cmd_set_shopping_item_checked(
@@ -813,6 +916,8 @@ class CollieIPCServer(
         scope: dict[str, Any] = {"mode": "full_file_access" if unrestricted else str(raw["mode"])}
         if not unrestricted and raw["mode"] == "chosen_folders":
             scope["roots"] = [str(root) for root in roots]
+        if await asyncio.to_thread(self.db.branch_history, conv_id):
+            self._branch_scopes[conv_id] = scope
         return {"applied": True, "file_access_scope": scope}
 
     async def _cmd_rename_conversation(self, connection: ServerConnection, frame: dict) -> dict:
@@ -822,6 +927,8 @@ class CollieIPCServer(
     async def _cmd_delete_conversation(self, connection: ServerConnection, frame: dict) -> dict:
         self._require_open_profile()
         conv_id = str(frame["conversation_id"])
+        if conv_id in self._branching:
+            raise ValueError("Wait for the branch to finish.")
         if conv_id in self._deleting_conversations:
             raise ValueError("This conversation is already being deleted.")
         self._deleting_conversations.add(conv_id)
@@ -869,6 +976,7 @@ class CollieIPCServer(
             store.delete(conv_id)
         except Exception:
             logger.exception("Failed to delete thing index for {}", conv_id)
+        self._branch_scopes.pop(conv_id, None)
         self.db.delete_conversation(conv_id)
         if self._profile_owner is not None:
             self._profile_owner.finish()
@@ -952,6 +1060,8 @@ class CollieIPCServer(
         if not frame.get("confirm"):
             raise ValueError("Add confirm=true — this deletes everything I remember!")
         self._require_open_profile()
+        if self._branching:
+            raise ValueError("Wait for the branch to finish.")
         if self._deleting_conversations:
             raise ValueError("Please wait for the current conversation deletion to finish.")
         # Close admission before taking the snapshot. Other clients can send
@@ -1228,7 +1338,11 @@ class CollieIPCServer(
     def _turn_busy(self, conv_id: str) -> bool:
         self._require_open_profile()
         task = self._chat_tasks.get(conv_id)
-        return conv_id in self._deleting_conversations or (task is not None and not task.done())
+        return (
+            conv_id in self._branching
+            or conv_id in self._deleting_conversations
+            or (task is not None and not task.done())
+        )
 
     def _track_chat_task(
         self, conv_id: str, task: asyncio.Task, state: _TurnState | None = None
@@ -1653,10 +1767,23 @@ class CollieIPCServer(
     # -- chat -------------------------------------------------------------------------------
 
     async def _cmd_chat(self, connection: ServerConnection, frame: dict) -> None:
+        conv_id = str(frame.get("conversation_id") or "")
+        if conv_id and conv_id in self._branching:
+            raise ValueError("Wait for the branch to finish.")
         content = str(frame.get("content") or "").strip()
         raw_attachments = frame.get("attachments") or []
         if not isinstance(raw_attachments, list):
             raw_attachments = []
+        if raw_attachments and content.lower().split(maxsplit=1)[:1] == ["/parallel"]:
+            await self._send(
+                connection,
+                {
+                    "type": "error",
+                    "id": frame.get("id"),
+                    "message": "Parallel helpers work with text only. Remove the attachments first.",
+                },
+            )
+            return
         if not content and not raw_attachments:
             await self._send(
                 connection,
@@ -1667,7 +1794,6 @@ class CollieIPCServer(
                 },
             )
             return
-        conv_id = str(frame.get("conversation_id") or "")
         project_path = str(frame.get("project_path") or "").strip() or None
         if project_path is not None:
             project = Path(project_path).expanduser()
@@ -1715,6 +1841,11 @@ class CollieIPCServer(
                 file_access_scope = {"mode": raw_mode}
                 if raw_mode == "chosen_folders":
                     file_access_scope["roots"] = [str(root) for root in roots]
+        if conversation and self.db.branch_history(conv_id):
+            selected_project_path = None
+            if file_access_scope != self._branch_scopes.get(conv_id) or not file_access_scope:
+                file_access_scope = {"mode": "selected_folder"}
+                set_live_local_file_scope(conv_id, (), False)
 
         self._require_open_profile()
         if conv_id in self._deleting_conversations:
@@ -1771,7 +1902,9 @@ class CollieIPCServer(
 
         created_conversation = conversation is None
         if conversation is None:
-            conversation = self.db.create_conversation(project_path=project_path)
+            conversation = self.db.create_conversation(
+                project_path=project_path, desktop_origin=True
+            )
             conv_id = conversation["id"]
             self.db.set_conversation_mode(conv_id, "execute")
             conversation["execution_mode"] = "execute"
@@ -1874,6 +2007,7 @@ class CollieIPCServer(
             if command_result and command_result.get("new_conversation"):
                 conversation = self.db.create_conversation(
                     title="New chat",
+                    desktop_origin=True,
                     project_path=project_path,
                 )
                 conv_id = str(conversation["id"])
@@ -1980,7 +2114,11 @@ class CollieIPCServer(
             title_source = content or attachment_meta[0]["name"]
             title = _fallback_chat_title(title_source)
             self.db.rename_conversation(conv_id, title)
-            if content and self._title_generator is not None:
+            if (
+                content
+                and self._title_generator is not None
+                and not message_metadata.get("parallel_tasks")
+            ):
                 title_request = (content, title)
 
         # Reserve the turn before yielding to a slow client. Another connection
@@ -2290,6 +2428,16 @@ class CollieIPCServer(
 
         async def on_progress(text: str = "", **kwargs: Any) -> None:
             nonlocal turn_task_snapshot
+            if phrase := kwargs.get("parallel_progress"):
+                await self.broadcast(
+                    {
+                        "type": "thinking",
+                        "conversation_id": conv_id,
+                        **phrase_for_state("processing"),
+                        "phrase": phrase,
+                    }
+                )
+                return
             for event in kwargs.get("tool_events") or []:
                 if not isinstance(event, dict):
                     continue

@@ -13,6 +13,8 @@ interface ChatInputProps {
   onStop: () => void
   busy: boolean
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
+  fileAccessScope: { mode: string }
+  onFileAccessScopeChange: (scope: { mode: string }) => void
   onProjectChange: (path: string) => void
   taskProgress?: TaskState | null
 }
@@ -27,6 +29,8 @@ const hooks = vi.hoisted(() => {
         if (listener === next) listener = undefined
       }
     }),
+    branchConversation: vi.fn(),
+    setFileAccessScope: vi.fn().mockResolvedValue({}),
     listConversations: vi.fn(),
     readChatContext: vi.fn(),
     getStatus: vi.fn(),
@@ -65,6 +69,7 @@ vi.mock('../components/Sidebar', () => ({
   default: ({ onTemporaryChat, onSelect }: { onTemporaryChat: () => void; onSelect: (id: string) => void }) => (
     <>
       <button data-temporary onClick={onTemporaryChat} />
+      <button data-other onClick={() => onSelect('other')} />
       <button data-existing onClick={() => onSelect(conversationId)} />
     </>
   )
@@ -92,8 +97,8 @@ vi.mock('./SkillsScreen', () => ({ default: () => null }))
 vi.mock('./RoutinesScreen', () => ({ default: () => null }))
 vi.mock('./ConnectorsScreen', () => ({ default: () => null }))
 vi.mock('../components/MessageList', () => ({
-  default: ({ messages, streaming, streamText }: { messages: CollieMessage[]; streaming: boolean; streamText: string }) => (
-    <ol data-streaming={String(streaming)} data-stream-text={streamText}>
+  default: ({ messages, streaming, streamText, activityLabel }: { activityLabel?: string; messages: CollieMessage[]; streaming: boolean; streamText: string }) => (
+    <ol data-activity={activityLabel} data-streaming={String(streaming)} data-stream-text={streamText}>
       {messages.map((message) => (
         <li data-message={`${message.role}:${message.id}`} key={message.id}>
           {message.content}
@@ -165,6 +170,46 @@ describe('ChatScreen paced assistant completion order', () => {
     act(() => root.unmount())
     setEngine('waiting')
     vi.useRealTimers()
+  })
+
+  it('reconciles a lost branch response without overriding a newer navigation', async () => {
+    const request = { source_conversation_id: 'original', through_message_id: 'older', request_id: crypto.randomUUID() }
+    localStorage.setItem('collie.pendingBranch', JSON.stringify(request))
+    const branch = { id: 'copy', title: 'Branch of Trips', branch: { copied_count: 2, omitted_count: 0 } }
+    hooks.client.listConversations.mockResolvedValue({ conversations: [branch, { id: 'other' }], branching_enabled: true })
+    let finish!: (result: unknown) => void
+    hooks.client.branchConversation.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const click = (label: string): void => {
+      const button = Array.from(container.querySelectorAll('button')).find(item => item.textContent === label)
+      expect(button).toBeDefined()
+      button!.click()
+    }
+    await act(async () => root.render(<ChatScreen key="restart" activeView="chat" onNavigate={vi.fn()} onRedoOnboarding={vi.fn()} />))
+    await act(async () => click('Retry branch'))
+    expect(hooks.client.branchConversation).toHaveBeenCalledWith(request)
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-other]')!.click())
+    await act(async () => finish({ conversation: branch }))
+    expect(localStorage.getItem('collie.pendingBranch')).toBeNull()
+    expect(hooks.client.getMessages).toHaveBeenLastCalledWith('other')
+    await act(async () => click('Open branch'))
+    expect(hooks.client.getMessages).toHaveBeenLastCalledWith('copy')
+    expect(hooks.client.setFileAccessScope).toHaveBeenCalledWith('copy', { mode: 'selected_folder' })
+    await act(async () => hooks.chatInput().onFileAccessScopeChange({ mode: 'full_file_access' }))
+    expect(hooks.chatInput().fileAccessScope.mode).toBe('full_file_access')
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-other]')!.click())
+    expect(hooks.chatInput().fileAccessScope.mode).toBe('selected_folder')
+  })
+
+  it('shows parallel progress only in the owning chat and clears it on stop', async () => {
+    await act(async () => hooks.chatInput().onSend('/parallel one | two', []))
+    const phrase = 'Task 1: done · Task 2: retrying'
+    const progress = { type: 'thinking' as const, state: 'processing', phrase, pet_animation: 'working' }
+    await act(async () => hooks.listener()({ ...progress, conversation_id: conversationId }))
+    expect(container.querySelector('ol')?.dataset.activity).toBe(phrase)
+    await act(async () => hooks.listener()({ ...progress, conversation_id: 'other', phrase: 'Other tasks' }))
+    expect(container.querySelector('ol')?.dataset.activity).toBe(phrase)
+    await act(async () => hooks.listener()({ ...progress, conversation_id: conversationId, state: 'idle' }))
+    expect(container.querySelector('ol')?.dataset.activity).toBeUndefined()
   })
 
   it('removes unsupported actions and never sends a temporary draft into saved chat', async () => {

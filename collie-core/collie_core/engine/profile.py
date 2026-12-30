@@ -113,7 +113,7 @@ def _backup_db(connection, target):
 
 def _desktop_version(connection):
     (row,) = connection.execute("SELECT version FROM schema_version")
-    _check(type(row[0]) is int and 1 <= row[0] <= 18)
+    _check(type(row[0]) is int and 1 <= row[0] <= 19)
     return row[0]
 
 
@@ -137,7 +137,7 @@ def _replay_desktop(saved, restored, current=None):
 
     start = _desktop_version(saved)
     target = len(_MIGRATIONS) if current is None else _desktop_version(current)
-    _check(start <= target <= len(_MIGRATIONS) == 18)
+    _check(start <= target <= len(_MIGRATIONS) == 19)
     saved.backup(restored)
     restored.execute("PRAGMA foreign_keys=ON")
     _check(restored.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
@@ -471,7 +471,9 @@ def _before_desktop_migration(home, root):
         return
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
         version = _desktop_version(source)
-        if version == 18:
+        # v18 and newer already use the upstream session store. In particular,
+        # a dirty v18 profile must not be treated as a legacy conversion.
+        if version >= 18:
             return
         workspace = home / "workspace"
         # turn_events and shared_delivery first exist in v11 and v17.

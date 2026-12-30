@@ -47,6 +47,13 @@ class DesktopLoop(AgentLoop):
         finally:
             self._desktop_turns.pop(key, None)
 
+    def session_busy(self, key):
+        return bool(
+            self.desktop_admission.tasks(key)
+            or key in self._desktop_turns
+            or any(not task.done() for task in self._active_tasks.get(key, ()))
+        )
+
     async def steer_session(self, key, content, *, channel, chat_id):
         turn = self._desktop_turns.get(key)
         if not turn or turn[0].cancelling():

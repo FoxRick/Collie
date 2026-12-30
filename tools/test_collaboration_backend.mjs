@@ -136,7 +136,7 @@ async function installMigration() {
     create role authenticated nologin;
     create role service_role nologin bypassrls;
     create schema auth;
-    create table auth.users(id uuid primary key);
+    create table auth.users(id uuid primary key, email_confirmed_at timestamptz default now(), is_anonymous boolean default false);
     create function auth.uid() returns uuid language sql stable as $$
       select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
     $$;
@@ -416,7 +416,7 @@ async function testSessionAdmissionCap() {
 
 async function testRolloutControls() {
   await rejectsCode(asActor(ids.bob, `select collaboration_private.command_with_rollout($1,'read_events',$2::jsonb)`,
-    [ids.alice, JSON.stringify({ session_id: ids.sessionA })]), 'UNAUTHENTICATED');
+    [ids.alice, JSON.stringify({ session_id: ids.sessionA })]), 'permission denied');
   await rolloutCommand('set_user', { user_id: ids.bob, enabled: false });
   await rejectsCode(append(ids.bob, ids.sessionA,
     '32000000-0000-4000-8000-000000000001', '42000000-0000-4000-8000-000000000001'), 'ROLLOUT_DISABLED');
@@ -537,6 +537,78 @@ async function testArchiveReceiptAndPurgeGates() {
   assert.equal(Number(await scalar('select count(*) from public.collaboration_events where session_id=$1', [ids.sessionStale])), 1);
 }
 
+async function testInviteLinks() {
+  const org_id = crypto.randomUUID();
+  const session_id = crypto.randomUUID();
+  await createOrg(ids.alice, org_id, 'Link pilot');
+  await createSession(ids.alice, org_id, session_id);
+  await append(ids.alice, session_id, crypto.randomUUID(), crypto.randomUUID());
+  const consent = { audience_policy_version: 1, audience_consent: true, membership_revision: 1 };
+  const issue = () => command(ids.alice, 'create_link', { session_id, ...consent });
+  const preview = token => command(ids.bob, 'preview_link', { token });
+  await rejectsCode(command(ids.bob, 'create_link', { session_id, ...consent }), 'FORBIDDEN');
+  await rejectsCode(command(ids.alice, 'create_link', { session_id }), 'AUDIENCE_CONSENT_REQUIRED');
+  const expired = await issue();
+  await sql("update collaboration_private.invite_links set expires_at=now()-interval '1 minute'");
+  await rejectsCode(preview(expired.token), 'LINK_UNAVAILABLE');
+  const revoked = await issue();
+  await command(ids.alice, 'revoke_link', { session_id });
+  await rejectsCode(preview(revoked.token), 'LINK_UNAVAILABLE');
+  const old = await issue();
+  const { token } = await issue();
+  assert.match(token, /^[a-f0-9]{64}$/);
+  await rejectsCode(preview(old.token), 'LINK_UNAVAILABLE');
+  await sql('update auth.users set is_anonymous=true where id=$1', [ids.bob]);
+  await rejectsCode(preview(token), 'VERIFIED_ACCOUNT_REQUIRED');
+  await sql('update auth.users set is_anonymous=false where id=$1', [ids.bob]);
+  await rolloutCommand('set_user', { user_id: ids.bob, enabled: false });
+  await rejectsCode(preview(token), 'ROLLOUT_DISABLED');
+  await rolloutCommand('set_user', { user_id: ids.bob, enabled: true });
+  const info = await preview(token);
+  assert.deepEqual(Object.keys(info).sort(), ['audience_policy_version','expires_at','membership_revision','participants','session_id']);
+  await rejectsCode(command(ids.bob, 'read_events', { session_id }), 'FORBIDDEN');
+  const invite_id = crypto.randomUUID();
+  await command(ids.alice, 'invite_organization', { org_id, invite_id, user_id: ids.bob, display_name: 'Bob' });
+  const acceptOrg = actor => command(actor, 'accept_organization_invite', { invite_id });
+  const join = extra => command(ids.bob, 'join_link', { token, ...consent, ...extra });
+  await rejectsCode(join({ audience_consent: false }), 'AUDIENCE_CONSENT_REQUIRED');
+  await rejectsCode(join({ membership_revision: 2 }), 'AUDIENCE_CONSENT_REQUIRED');
+  assert.equal((await join({ user_id: ids.mallory })).already_joined, false);
+  assert.equal((await join()).already_joined, true);
+  await rejectsCode(command(ids.mallory, 'join_link', { token, ...consent }), 'LINK_UNAVAILABLE');
+  await rejectsCode(command(ids.bob, 'directory', { org_id }), 'FORBIDDEN');
+  await rejectsCode(command(ids.bob, 'create_session', { org_id }), 'FORBIDDEN');
+  await rejectsCode(command(ids.bob, 'continue_session', { session_id }), 'FORBIDDEN');
+  await rejectsCode(asActor(ids.bob, 'select * from collaboration_private.invite_links'), 'permission denied');
+  assert.equal((await asActor(ids.bob, 'select * from public.collaboration_org_members where org_id=$1', [org_id])).rows.length, 0);
+  const reconnect = await command(ids.bob, 'bootstrap', {});
+  assert.equal(reconnect.sessions.find(s => s.session_id === session_id).joined_by_link, true);
+  await rejectsCode(command(ids.bob, 'request_archive', { session_id }), 'FORBIDDEN');
+  assert.equal(reconnect.organizations.some(o => o.org_id === org_id), false);
+  assert.equal(reconnect.sessions.find(s => s.session_id === session_id).membership_revision, 2);
+  assert.equal((await command(ids.bob, 'read_events', { session_id })).events[0].content, 'hello');
+  await append(ids.bob, session_id, crypto.randomUUID(), crypto.randomUUID());
+  assert.equal((await command(ids.alice, 'read_events', { session_id, cursor: 1 })).events[0].author_id, ids.bob);
+  await command(ids.alice, 'request_archive', { session_id });
+  await maintenanceCommand('advance_archives', { limit: 10 });
+  const status = await command(ids.bob, 'archive_status', { session_id });
+  assert.equal(status.recipients.length, 2);
+  assert.equal(status.recipients.find(r => r.user_id === ids.bob).received, false);
+  assert.equal(await maintenanceCommand('claim_purge', {}), null);
+  await command(ids.alice, 'revoke_member', { session_id, user_id: ids.bob });
+  await rejectsCode(acceptOrg(ids.mallory), 'NOT_FOUND');
+  assert.equal((await acceptOrg(ids.bob)).org_id, org_id);
+  await rejectsCode(acceptOrg(ids.bob), 'NOT_FOUND');
+  assert.equal((await command(ids.bob, 'directory', { org_id })).members.find(m => m.user_id === ids.bob).display_name, 'Bob');
+  const other = crypto.randomUUID();
+  await createSession(ids.alice, org_id, other);
+  const second = await command(ids.alice, 'create_link', { session_id: other, ...consent });
+  await command(ids.bob, 'join_link', { token: second.token, ...consent });
+  assert.equal((await command(ids.bob, 'directory', { org_id })).members.length, 2);
+  await rejectsCode(join(), 'LINK_UNAVAILABLE');
+  await rejectsCode(command(ids.bob, 'read_events', { session_id }), 'FORBIDDEN');
+}
+
 async function main() {
   await installMigration();
   await testAuthorizationAndDedup();
@@ -546,6 +618,7 @@ async function main() {
   await testQuotaReservationsAndRequesterClaims();
   await testClosingRunCanSettle();
   await testArchiveReceiptAndPurgeGates();
+  await testInviteLinks();
   await db.close();
   console.log('collaboration backend SQL validation passed');
 }
