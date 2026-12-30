@@ -11,7 +11,7 @@
 
 ## Source inventory
 
-- Core Python files: **322**
+- Core Python files: **323**
 - Core Python test files: **123**
 - Desktop TypeScript/TSX files: **246**
 - Desktop test files: **98**
