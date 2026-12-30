@@ -37,6 +37,38 @@ if ($q.operation -eq 'discover') {
   ConvertTo-Json -InputObject @{windows=$items} -Compress -Depth 5
   exit
 }
+# Multiline classic Edit controls often expose TextPattern without a setter.
+# Compile fixed methods before identity validation, never from request data.
+if ($q.operation -in @('type','scroll')) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ClassicEdit {
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h, int index);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr a, string b);
+    static void Check(IntPtr parent, IntPtr edit) {
+        int style = GetWindowLongW(edit, -16);
+        if (edit == IntPtr.Zero || GetParent(edit) != parent || (style & 4) == 0 ||
+            (style & (0x20 | 0x800 | 0x08000000)) != 0)
+            throw new InvalidOperationException("Expected a writable multiline editor.");
+    }
+    public static void Replace(IntPtr parent, IntPtr edit, string text) {
+        Check(parent, edit);
+        if (text.Length > 16000 || text.IndexOf((char)0) >= 0) throw new ArgumentException();
+        SendMessageW(edit, 0xB1, IntPtr.Zero, new IntPtr(-1)); // EM_SETSEL
+        SendMessageW(edit, 0xC2, new IntPtr(1), text); // EM_REPLACESEL, undoable
+    }
+    public static void Scroll(IntPtr parent, IntPtr edit, bool up) {
+        Check(parent, edit);
+        if (SendMessageW(edit, 0xB6, IntPtr.Zero, new IntPtr(up ? -1 : 1)) == IntPtr.Zero)
+            throw new InvalidOperationException("Editor scrolling unavailable.");
+    }
+}
+'@
+}
 $w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int]$q.target.hwnd))
 if (!$w -or !(Supported $w)) { throw 'The selected unsaved Notepad window is no longer available.' }
 $now = Identity $w
@@ -56,16 +88,10 @@ switch ($q.operation) {
    if (!$e.Current.HasKeyboardFocus) { throw 'Editor focus unavailable.' }
  }
  'type' {
-   $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-   if ($v.Current.IsReadOnly) { throw 'This editor is read-only.' }
-   $v.SetValue([string]$q.text)
+   [ClassicEdit]::Replace([IntPtr]$w.Current.NativeWindowHandle,[IntPtr]$e.Current.NativeWindowHandle,[string]$q.text)
  }
  'scroll' {
-   $s = $e.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-   if (!$s.Current.VerticallyScrollable) { throw 'This editor cannot scroll vertically.' }
-   $amount = [System.Windows.Automation.ScrollAmount]::SmallIncrement
-   if ($q.direction -eq 'up') { $amount = [System.Windows.Automation.ScrollAmount]::SmallDecrement }
-   $s.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,$amount)
+   [ClassicEdit]::Scroll([IntPtr]$w.Current.NativeWindowHandle,[IntPtr]$e.Current.NativeWindowHandle,($q.direction -eq 'up'))
  }
  default { throw 'Unsupported native operation.' }
 }
