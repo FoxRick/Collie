@@ -7,20 +7,20 @@
 | Component | Path | Version |
 | --- | --- | --- |
 | Python core | `collie-core/` | `0.2.2` |
-| Electron desktop | `collie-ui/` | `0.1.0-alpha.7.8` |
+| Electron desktop | `collie-ui/` | `0.8.0-alpha.1` |
 
 ## Source inventory
 
-- Core Python files: **609**
-- Core Python test files: **270**
-- Desktop TypeScript/TSX files: **241**
-- Desktop test files: **92**
-- Active Markdown docs: **55**
+- Core Python files: **322**
+- Core Python test files: **124**
+- Desktop TypeScript/TSX files: **248**
+- Desktop test files: **98**
+- Active Markdown docs: **60**
 - Archived Markdown docs: **0**
 
 ## Collie-owned core module groups
 
-`automations`, `browser`, `catalog`, `collaboration`, `computer`, `connectors`, `db_domains`, `gardener`, `ipc`, `memory`, `messengers`, `permissions`, `pet`, `plans`, `providers`, `routines`, `services`, `subagents`, `telemetry`, `things`, `tools`, `undo`
+`automations`, `browser`, `catalog`, `collaboration`, `computer`, `connectors`, `db_domains`, `engine`, `gardener`, `ipc`, `memory`, `messengers`, `permissions`, `pet`, `plans`, `providers`, `routines`, `services`, `subagents`, `telemetry`, `things`, `tools`, `undo`
 
 ## Required orientation files
 

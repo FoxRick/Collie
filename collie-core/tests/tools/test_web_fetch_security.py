@@ -9,10 +9,8 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-
-from nanobot.agent.tools import web as web_module
-from nanobot.agent.tools.web import WebFetchTool, _get_with_safe_redirects
-from nanobot.config.schema import WebFetchConfig
+from nanobot.agent.tools.web_config import WebFetchConfig
+from nanobot.execution.http import open_redirected_get
 from nanobot.security.network import PinnedDNSAsyncTransport
 from nanobot.security.workspace_access import (
     bind_workspace_scope,
@@ -20,7 +18,9 @@ from nanobot.security.workspace_access import (
     reset_workspace_scope,
 )
 
-_REAL_GETADDRINFO = socket.getaddrinfo
+from collie_core.engine import web_tools as web_module
+from collie_core.engine.web_tools import WebFetchTool
+
 _PROXY_ENV_VARS = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -49,6 +49,7 @@ def _patch_web_fetch_fake_client(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     client_kwargs: list[dict] = []
 
     class FakeStreamResponse:
+        is_redirect = False
         status_code = 200
         headers = {"content-type": "text/html"}
         url = "https://example.com/page"
@@ -87,7 +88,6 @@ def _patch_web_fetch_fake_client(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             return FakeJinaResponse()
 
     monkeypatch.setattr(web_module.httpx, "AsyncClient", FakeClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda **kwargs: object())
     monkeypatch.setattr(
         "nanobot.security.network.httpx.AsyncHTTPTransport",
         lambda **_kwargs: object(),
@@ -181,7 +181,10 @@ async def test_safe_redirect_requests_use_independent_pinned_dns_concurrently(mo
         async with httpx.AsyncClient(
             transport=PinnedDNSAsyncTransport(inner=ResolvingTransport())
         ) as client:
-            return await _get_with_safe_redirects(client, url)
+            async with open_redirected_get(
+                client, url, check_target=WebFetchTool()._check_target
+            ) as (response, _):
+                return response, None
 
     monkeypatch.setattr("nanobot.security.network.socket.getaddrinfo", _rebinding_resolver)
 
@@ -227,6 +230,7 @@ def test_web_fetch_config_proxy_keeps_pinned_dns_transport():
 
     transport = kwargs["transport"]
     assert isinstance(transport, PinnedDNSAsyncTransport)
+    assert transport._public_only
     inner = transport._inner
     assert isinstance(inner, httpx.AsyncHTTPTransport)
     # httpx 0.28 wires the proxy into the inner transport's connection pool
@@ -254,12 +258,14 @@ async def test_web_fetch_env_proxy_adds_proxy_mounts_and_keeps_pinned_transport(
     assert fetch_kwargs
     assert all("transport" in kwargs for kwargs in fetch_kwargs)
     assert all("mounts" in kwargs for kwargs in fetch_kwargs)
+    for kwargs in fetch_kwargs:
+        assert kwargs["transport"]._public_only
+        assert kwargs["mounts"]["https://"]._public_only
 
 
 def test_web_fetch_no_proxy_env_keeps_pinned_direct_route(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
     monkeypatch.setenv("NO_PROXY", "example.com")
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda: object())
     monkeypatch.setattr(
         "nanobot.security.network.httpx.AsyncHTTPTransport",
         lambda **_kwargs: object(),
@@ -298,8 +304,8 @@ async def test_web_fetch_does_not_fallback_after_pinned_dns_rebind_rejection(mon
 
     monkeypatch.setattr(
         web_module,
-        "_pinned_dns_transport",
-        lambda: PinnedDNSAsyncTransport(inner=FailTransport()),
+        "PinnedDNSAsyncTransport",
+        lambda **kwargs: PinnedDNSAsyncTransport(inner=FailTransport(), **kwargs),
     )
 
     with patch("nanobot.security.network.socket.getaddrinfo", _rebinding_resolver):
@@ -322,52 +328,15 @@ async def test_web_fetch_can_skip_jina_and_use_custom_user_agent(monkeypatch):
     async def _fail_jina(*args, **kwargs):
         raise AssertionError("Jina Reader should be skipped when disabled")
 
-    class FakeStreamResponse:
-        status_code = 200
-        headers = {"content-type": "text/html"}
-        url = "https://example.com/page"
+    async def respond(self, request):
+        seen_headers.append(request.headers)
+        return httpx.Response(
+            200, text="<html>Hello world</html>", headers={"content-type": "text/html"}
+        )
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def aread(self):
-            raise AssertionError("non-image prefetch body should not be read")
-
-    class FakeResponse:
-        status_code = 200
-        url = "https://example.com/page"
-        text = "<html><head><title>Test</title></head><body><p>Hello world</p></body></html>"
-        headers = {"content-type": "text/html"}
-        is_redirect = False
-
-        def raise_for_status(self):
-            return None
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        def stream(self, method, url, headers=None, **kwargs):
-            seen_headers.append(headers or {})
-            return FakeStreamResponse()
-
-        async def get(self, url, headers=None, **kwargs):
-            seen_headers.append(headers or {})
-            return FakeResponse()
-
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     monkeypatch.setattr(tool, "_fetch_jina", _fail_jina)
     monkeypatch.setattr(tool, "_extract_readable_html", lambda html, mode: "Hello world")
-    monkeypatch.setattr("nanobot.agent.tools.web.httpx.AsyncClient", FakeClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda: object())
 
     with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve_public):
         result = await tool.execute(url="https://example.com/page")
@@ -384,34 +353,17 @@ async def test_web_fetch_can_skip_jina_and_use_custom_user_agent(monkeypatch):
 async def test_web_fetch_falls_back_when_readability_dependency_is_missing(monkeypatch):
     tool = WebFetchTool(config=WebFetchConfig(use_jina_reader=False))
 
-    class FakeResponse:
-        status_code = 200
-        url = "https://example.com/page"
-        text = "<html><head><title>Test</title></head><body><p>Hello world</p></body></html>"
-        headers = {"content-type": "text/html"}
+    async def respond(self, request):
+        return httpx.Response(
+            200, text="<html>Hello world</html>", headers={"content-type": "text/html"}
+        )
 
-        def raise_for_status(self):
-            return None
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def get(self, url, headers=None, follow_redirects=False, **kwargs):
-            return FakeResponse()
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
 
     def _missing_readability(*args, **kwargs):
         raise ModuleNotFoundError("No module named 'lxml_html_clean'")
 
     monkeypatch.setattr(tool, "_extract_readable_html", _missing_readability)
-    monkeypatch.setattr("nanobot.agent.tools.web.httpx.AsyncClient", FakeClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda: object())
 
     with patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve_public):
         result = await tool._fetch_readability("https://example.com/page", "markdown", 5000)
@@ -427,54 +379,23 @@ async def test_web_fetch_blocks_private_redirect_before_readability_request(monk
     tool = WebFetchTool(config=WebFetchConfig(use_jina_reader=False))
     requested: list[str] = []
 
-    class FakeStreamResponse:
-        status_code = 200
-        headers = {"content-type": "text/html"}
-        url = "https://attacker.example/start"
+    initial = True
 
-        async def __aenter__(self):
-            return self
+    async def respond(self, request):
+        nonlocal initial
+        # Simulate a public preflight followed by a redirect from the extraction request.
+        if not initial:
+            requested.append(str(request.url))
+            return httpx.Response(302, headers={"location": "http://127.0.0.1:8765/metadata"})
+        initial = False
+        return httpx.Response(200, headers={"content-type": "text/html"})
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def aread(self):
-            raise AssertionError("non-image prefetch body should not be read")
-
-    class FakeRedirectResponse:
-        status_code = 302
-        headers = {"location": "http://127.0.0.1:8765/metadata"}
-        url = "https://attacker.example/start"
-
-        async def aclose(self):
-            return None
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        def stream(self, method, url, headers=None, **kwargs):
-            return FakeStreamResponse()
-
-        async def get(self, url, headers=None, **kwargs):
-            requested.append(url)
-            if url == "http://127.0.0.1:8765/metadata":
-                raise AssertionError("private redirect target should not be requested")
-            return FakeRedirectResponse()
-
-    monkeypatch.setattr(web_module.httpx, "AsyncClient", FakeClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda **kwargs: object())
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
 
     def resolve_public_start_only(hostname, port, family=0, type_=0):
         if hostname == "attacker.example":
             return _fake_resolve_public(hostname, port, family, type_)
-        return _REAL_GETADDRINFO(hostname, port, family, type_)
+        return _fake_resolve_private(hostname, port, family, type_)
 
     with patch("nanobot.security.network.socket.getaddrinfo", resolve_public_start_only):
         result = await tool.execute(url="https://attacker.example/start")
@@ -515,12 +436,11 @@ async def test_web_fetch_blocks_private_redirect_before_returning_image(monkeypa
             super().__init__(*args, transport=transport, **kwargs)
 
     monkeypatch.setattr("nanobot.agent.tools.web.httpx.AsyncClient", TransportAsyncClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda: object())
 
     def resolve_public_start_only(hostname, port, family=0, type_=0):
         if hostname == "example.com":
             return _fake_resolve_public(hostname, port, family, type_)
-        return _REAL_GETADDRINFO(hostname, port, family, type_)
+        return _fake_resolve_private(hostname, port, family, type_)
 
     with patch("nanobot.security.network.socket.getaddrinfo", resolve_public_start_only):
         result = await tool.execute(url="https://example.com/image.png")
@@ -556,12 +476,11 @@ async def test_web_fetch_does_not_request_private_redirect_target(monkeypatch):
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(web_module.httpx, "AsyncClient", TransportAsyncClient)
-    monkeypatch.setattr(web_module, "_pinned_dns_transport", lambda: object())
 
     def resolve_public_start_only(hostname, port, family=0, type_=0):
         if hostname == "attacker.example":
             return _fake_resolve_public(hostname, port, family, type_)
-        return _REAL_GETADDRINFO(hostname, port, family, type_)
+        return _fake_resolve_private(hostname, port, family, type_)
 
     with patch("nanobot.security.network.socket.getaddrinfo", resolve_public_start_only):
         result = await tool.execute(url="https://attacker.example/start")

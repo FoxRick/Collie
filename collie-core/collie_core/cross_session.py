@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from collie_core.db_primitives import utc_now
-from nanobot.agent.tools.registry import ToolRegistry
+from collie_core.engine.children import handoff_tools as handoff_tools
 
 
 def personal_record(row: dict, private: Any) -> bool:
@@ -20,16 +20,6 @@ def personal_record(row: dict, private: Any) -> bool:
         and row.get("audience", "personal") == "personal"
         and private in (False, None, "false")
     )
-
-
-def handoff_tools(source):
-    """Use a per-turn registry so sibling chats retain their launch capability."""
-    tools = ToolRegistry()
-    for name in source.tool_names:
-        tool = source.get(name)
-        if tool is not None and name != "start_new_chat":
-            tools.register(tool)
-    return tools
 
 
 def chat_link(conversation_id: str, message_id: str = "") -> str:

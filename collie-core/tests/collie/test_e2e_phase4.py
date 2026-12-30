@@ -18,40 +18,18 @@ from pathlib import Path
 import pytest
 import websockets
 from aiohttp import web
+from nanobot.bus.events import InboundMessage, OutboundMessage
 
 from collie_core.db import CollieDB
 from collie_core.runtime import CollieRuntime
-from nanobot.bus.events import InboundMessage, OutboundMessage
+
+from .test_e2e_phase1 import _fake_openai_app
 
 
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-async def _fake_openai_app() -> web.Application:
-    async def chat_completions(request: web.Request) -> web.Response:
-        body = await request.json()
-        return web.json_response(
-            {
-                "id": "chatcmpl-fake",
-                "object": "chat.completion",
-                "model": body["model"],
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "Hi! All set."},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
-            }
-        )
-
-    app = web.Application()
-    app.router.add_post("/v1/chat/completions", chat_completions)
-    return app
 
 
 async def _roundtrip(ws, timeout: float = 30.0, **frame):
@@ -180,10 +158,13 @@ async def test_phase4_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             assert tg["enabled"] and tg["configured"] and tg["running"]
 
             # -- chat from the phone: bus round trip --------------------------
+            from nanobot.pairing import approve_code, generate_code, is_approved
+
+            assert approve_code(generate_code("telegram", "4242")) == ("telegram", "4242")
             await runtime.loop.bus.publish_inbound(
                 InboundMessage(
                     channel="telegram",
-                    sender_id="777",
+                    sender_id="4242",
                     chat_id="4242",
                     content="what's up, Collie?",
                 )
@@ -201,8 +182,6 @@ async def test_phase4_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             assert db.get_setting("messengers.telegram.last_chat_id") == "4242"
 
             # -- pairing: stranger's code approved from Settings -> Phone -----
-            from nanobot.pairing import generate_code, is_approved
-
             code = generate_code("telegram", "31337")
             reply = await _roundtrip(ws, type="get_messengers", id="p5")
             tg = next(m for m in reply["data"]["messengers"] if m["id"] == "telegram")

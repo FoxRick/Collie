@@ -78,10 +78,20 @@ class ApprovalBroker:
         params: dict[str, Any],
     ) -> None:
         request = classify_tool(tool, str(tool_call.name), params)
-        await self.authorize_request(context, request, str(getattr(tool_call, "id", "") or ""))
+        await self.authorize_request(
+            context,
+            request,
+            str(getattr(tool_call, "id", "") or ""),
+            reclassify=lambda: classify_tool(tool, str(tool_call.name), params),
+        )
 
     async def authorize_request(
-        self, context: ExecutionContext, request: Any, call_id: str
+        self,
+        context: ExecutionContext,
+        request: Any,
+        call_id: str,
+        *,
+        reclassify: Callable[[], Any] | None = None,
     ) -> None:
         """Use the same policy and approval lifecycle for desktop and tool requests."""
         if self.context_validator is not None and not self.context_validator(context):
@@ -121,7 +131,15 @@ class ApprovalBroker:
         self._pending[request_id] = future
         try:
             if self.broadcaster:
-                await self.broadcaster({"type": "approval_requested", "approval": row})
+                try:
+                    await self.broadcaster({"type": "approval_requested", "approval": row})
+                except Exception:
+                    # No live waiter will remain to consume a later approval.
+                    if any(r["id"] == request_id for r in self.db.list_pending_approvals()):
+                        self.db.resolve_approval_request(request_id, "cancelled")
+                    raise PermissionDeniedError(
+                        "I couldn't deliver the approval request."
+                    ) from None
             resolution = await asyncio.wait_for(future, self.timeout_seconds)
         except asyncio.CancelledError:
             # Conversation cancellation may already have resolved this request.
@@ -141,6 +159,14 @@ class ApprovalBroker:
         if self.context_validator is not None and not self.context_validator(context):
             raise PermissionDeniedError("This shared run is no longer authorized on this device.")
         await self._enforce_plan_change(context, request)
+
+        # Waiting for the user can span scope changes and new deny rules.
+        # An approval applies only to the operation originally displayed.
+        if reclassify is not None and reclassify() != request:
+            raise PermissionDeniedError("The action changed during approval. Please try again.")
+        current = self.evaluator.evaluate(context, request)
+        if current.effect == Effect.DENY:
+            raise PermissionDeniedError(current.reason)
 
     async def resolve(
         self,

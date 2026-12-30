@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { usePendingInvite } from './lib/usePendingInvite'
 import { collieClient } from './lib/ipc'
 import { initI18n, useT } from './lib/i18n'
 import { initTheme } from './lib/theme'
 import WelcomeScreen from './screens/WelcomeScreen'
 import AccountOnboarding from './screens/AccountOnboarding'
-import ChatScreen from './screens/ChatScreen'
 import CollieFace from './components/CollieFace'
 import type { AppView } from './lib/navigation'
+import { INSTALL_REPAIR_COPY, profileRecoveryMessage } from '../../shared/recovery'
 import { BootProbeController, type BootScreen } from './lib/boot-probe'
+
+// The account gate and model setup can render before the chat workspace loads.
+const ChatScreen = lazy(() => import('./screens/ChatScreen'))
 
 export type Screen = BootScreen
 
@@ -22,6 +25,7 @@ export default function App(): React.JSX.Element {
 }
 
 function SignedInApp(): React.JSX.Element {
+  const bootProbe = useRef<BootProbeController | null>(null)
   const [screen, setScreen] = useState<Screen>('loading')
   const [view, setView] = useState<AppView>('chat')
   const invitation = usePendingInvite()
@@ -68,15 +72,20 @@ function SignedInApp(): React.JSX.Element {
 
     const probeController = new BootProbeController({
       getStatus: () => collieClient.getStatus(10_000),
+      getRecoveryMessage: async () => {
+        const core = await window.collie?.coreState()
+        return core?.state === 'failed' ? profileRecoveryMessage(core.error) : undefined
+      },
       injectSecrets,
       configure: () => collieClient.configure(),
       wakeMessengers: () => collieClient.setMessenger('', {}),
-      isConnected: () => collieClient.connected,
       applyState: (next) => {
         if (next.offlineMessage) setOfflineMessage(next.offlineMessage)
         setScreen(next.screen)
       }
     })
+
+    bootProbe.current = probeController
 
     // A ready event advances the socket/core generation. Rapid events request
     // a rerun on the one active probe instead of starting concurrent work.
@@ -113,6 +122,7 @@ function SignedInApp(): React.JSX.Element {
     void boot()
     return () => {
       cancelled = true
+      bootProbe.current = null
       probeController.dispose()
       offReady()
       collieClient.disconnect()
@@ -148,6 +158,19 @@ function SignedInApp(): React.JSX.Element {
     )
   }
 
+  if (screen === 'recovery') {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
+        <CollieFace size={80} />
+        <h1 className="text-lg font-medium">
+          {offlineMessage === INSTALL_REPAIR_COPY ? 'Collie needs repair' : "Collie couldn't open this profile"}
+        </h1>
+        <p className="max-w-sm text-center text-sm" role="alert">{offlineMessage}</p>
+        {signOutAction}
+      </div>
+    )
+  }
+
   if (screen === 'offline') {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
@@ -158,8 +181,8 @@ function SignedInApp(): React.JSX.Element {
         </div>
         <button
           onClick={() => {
-            setScreen('welcome')
-            collieClient.connect()
+            setScreen('loading')
+            void bootProbe.current?.requestProbe()
           }}
           className="rounded-lg px-4 py-2 font-medium transition"
           style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
@@ -187,13 +210,15 @@ function SignedInApp(): React.JSX.Element {
   }
 
   return (
-    <ChatScreen
-      activeView={view}
-      onNavigate={setView}
-      autoOpenStarter={autoOpenStarter}
-      onRedoOnboarding={() => {
-        setReplayingOnboarding(true)
-      }}
-    />
+    <Suspense fallback={<div className="grid h-full place-items-center" role="status">{t('app.loading')}</div>}>
+      <ChatScreen
+        activeView={view}
+        onNavigate={setView}
+        autoOpenStarter={autoOpenStarter}
+        onRedoOnboarding={() => {
+          setReplayingOnboarding(true)
+        }}
+      />
+    </Suspense>
   )
 }

@@ -7,9 +7,8 @@ from dataclasses import fields
 from typing import Any
 
 from collie_core.browser.service import OPERATIONS, BrowserService
+from collie_core.engine.tool_api import Tool, ToolResult, current_request_context, tool_parameters
 from collie_core.permissions.models import ExecutionContext, PermissionRequest, Risk
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
-from nanobot.agent.tools.context import current_request_context
 
 __all__ = ["BrowserTool", "bind_browser_service"]
 _service: BrowserService | None = None

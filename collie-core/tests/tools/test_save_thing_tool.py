@@ -8,19 +8,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-import collie_core.tools.artifacts as artifacts_module
-from collie_core.things.store import ThingStore
-from collie_core.tools.artifacts import SaveThingTool, bind_things
 from nanobot.agent.tools.context import RequestContext, request_context
-from nanobot.agent.tools.loader import ToolLoader
-from nanobot.bus.outbound_events import ArtifactEvent, outbound_event_from_message
-from nanobot.bus.queue import MessageBus
 from nanobot.security.workspace_access import (
     bind_workspace_scope,
     build_workspace_scope,
     reset_workspace_scope,
 )
+
+import collie_core.tools.artifacts as artifacts_module
+from collie_core.engine.file_access import file_access_turn
+from collie_core.engine.outbound import ArtifactEvent, MessageBus, outbound_event_from_message
+from collie_core.engine.tool_loader import _collie_classes
+from collie_core.things.store import ThingStore
+from collie_core.tools.artifacts import SaveThingTool, bind_things
 
 
 @pytest.fixture
@@ -31,7 +31,8 @@ def scope(tmp_path: Path):
         build_workspace_scope(root, "restricted", source_channel="websocket")
     )
     try:
-        yield root
+        with file_access_turn("conv-1", project_path=root):
+            yield root
     finally:
         reset_workspace_scope(token)
 
@@ -231,7 +232,5 @@ def test_permission_request_is_approval_free_and_reversible(scope: Path) -> None
 
 
 def test_save_thing_tool_is_discoverable_via_loader() -> None:
-    import collie_core.tools as collie_tools
-
-    names = {tool_cls.__name__ for tool_cls in ToolLoader(collie_tools).discover()}
+    names = {tool_cls.__name__ for tool_cls in _collie_classes()}
     assert "SaveThingTool" in names

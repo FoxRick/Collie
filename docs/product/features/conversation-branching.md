@@ -74,7 +74,7 @@ readable even if every ancestor disappears.
 There are two histories. [IPC](../../../collie-core/collie_core/ipc/server.py)
 reads SQLite for display and can refresh shopping cards from live data.
 [Runtime](../../../collie-core/collie_core/runtime.py) routes desktop turns
-through process_direct, while the [engine](../../../collie-core/nanobot/agent/loop.py)
+through process_direct, while the [engine](../../../collie-core/collie_core/engine/turns.py)
 loads session history for model input. Copying only database rows would leave
 the model unaware of the branch. Cloning the engine session could include
 later turns, tool traffic and summaries. The existing
@@ -135,8 +135,9 @@ On each desktop turn, load the child's ordered copied rows locally. At initial
 message assembly prepend them to child session history as quoted, role-labelled
 historical evidence in a separate user-context message. Use a fixed instruction
 that only the new request can initiate work. Never insert transcript text into
-the system prompt. Include the extra message in the engine's save-skip count
-and exclude it from early saves, checkpoints and consolidation. Only new turns
+the system prompt. The [branch adapter](../../../collie-core/collie_core/engine/branching.py) inserts
+the extra message during transcript assembly so it stays out of early saves,
+checkpoints and consolidation. Only new turns
 belong in collie:<child_id>. This avoids a second durable write at creation
 and works on cold start. Verify the same boundary on retry and continuation.
 

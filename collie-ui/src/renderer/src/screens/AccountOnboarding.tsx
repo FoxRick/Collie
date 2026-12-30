@@ -5,12 +5,15 @@ import CollieFace from '../components/CollieFace'
 
 export default function AccountOnboarding({ children }: { children: ReactNode }): React.JSX.Element {
   const invitation = usePendingInvite()
+  const preview = window.account?.isolatedPreview
+  const pilot = window.account?.authenticatedPilot
   const [allowed, setAllowed] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (preview) return
     let current = true
     let notified = false
     const off = window.account?.onDesktopAccessChanged((next) => {
@@ -31,7 +34,7 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
     }
     void check()
     return () => { current = false; off?.() }
-  }, [])
+  }, [preview])
 
   async function signIn(): Promise<void> {
     setBusy(true)
@@ -48,6 +51,19 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
     }
   }
 
+  if (preview) {
+    return (
+      <main className="onboarding-shell flex h-full flex-col items-center justify-center px-6 text-center">
+        <CollieFace size={80} />
+        <h1 className="mt-3 text-2xl font-semibold">Collie Next Preview</h1>
+        <p className="mt-3 max-w-md text-sm" style={{ color: 'var(--collie-text-muted)' }}>
+          This preview uses separate storage. Sign-in, external links and updates are disabled.
+          Open your regular Collie app to use your account and chats.
+        </p>
+      </main>
+    )
+  }
+
   if (allowed) return <>{children}</>
 
   return (
@@ -56,9 +72,11 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
       <main className="onboarding-panel mx-auto flex w-full max-w-xl flex-1 flex-col justify-center gap-4 px-6 py-10">
         <div className="onboarding-hero mb-2 text-center">
           <div className="flex justify-center"><CollieFace size={80} /></div>
-          <h1 className="mt-3 text-2xl font-semibold">Sign in to Collie</h1>
+          <h1 className="mt-3 text-2xl font-semibold">{pilot ? 'Sign in to Collie Next Pilot' : 'Sign in to Collie'}</h1>
           <p className="mt-2" style={{ color: 'var(--collie-text-muted)' }}>
-            Use your Collie account to unlock the desktop app. You can create an account on heycollie.com in your browser.
+            {pilot
+              ? 'This pilot uses a separate profile and opens the regular Collie sign-in page. Use a test account. Updates, usage metrics and cloud sync are disabled.'
+              : 'Your browser will open heycollie.com. A Collie account is free.'}
           </p>
         </div>
         <button
@@ -76,7 +94,7 @@ export default function AccountOnboarding({ children }: { children: ReactNode })
         {busy && (
           <>
             <p role="status" className="text-center text-sm">
-              Enter your email in the browser, then open the link on this computer and return to Collie.
+              Enter your email in the browser. Open the link in your inbox on this computer, then return to Collie.
             </p>
             <button
               type="button"

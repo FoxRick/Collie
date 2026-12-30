@@ -2,19 +2,21 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest
+from nanobot.agent.hook import AgentHookContext
+from nanobot.providers.base import ToolCallRequest
+from nanobot.utils.progress_events import build_tool_event_start_payload
 
 from collie_core.computer.driver import ALLOWED, driver_environment
 from collie_core.computer.privacy import compact_computer_context, redact_computer_history
 from collie_core.computer.service import ComputerService
 from collie_core.db import CollieDB
+from collie_core.engine.privacy import progress_context
+from collie_core.engine.sessions import DesktopSessionManager
 from collie_core.permissions.broker import ApprovalBroker, PermissionDeniedError
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import ExecutionContext
-from nanobot.agent.hook import AgentHookContext  # noqa: F401 - initialize engine before utils
-from nanobot.utils.progress_events import build_tool_event_start_payload
 
 
 class Driver:
@@ -225,14 +227,16 @@ def test_content_free_environment_and_progress(monkeypatch):
     assert "OPENAI_API_KEY" not in env
     assert env["CUA_DRIVER_RS_TELEMETRY_ENABLED"] == "false"
     assert env["CUA_DRIVER_RS_UPDATE_CHECK"] == "false"
-    event = build_tool_event_start_payload(
-        SimpleNamespace(name="computer", id="call", arguments={"text": "private"})
-    )
+    call = ToolCallRequest(name="computer", id="call", arguments={"text": "private"})
+    context = AgentHookContext(iteration=1, messages=[], tool_calls=[call])
+    call = progress_context(context).tool_calls[0]
+    assert context.tool_calls[0].arguments == {"text": "private"}
+    event = build_tool_event_start_payload(call)
     assert "private" not in json.dumps(event)
 
 
 def test_desktop_history_and_checkpoint_are_redacted_without_changing_active_context(tmp_path):
-    from nanobot.session.manager import Session, SessionManager
+    from nanobot.session.manager import Session
 
     call = {
         "role": "assistant",
@@ -258,10 +262,13 @@ def test_desktop_history_and_checkpoint_are_redacted_without_changing_active_con
     safe = redact_computer_history({"messages": session.messages, "metadata": session.metadata})
     assert "PRIVATE" not in json.dumps(safe)
     assert "PRIVATE_SCREEN" in json.dumps(session.messages)
-    manager = SessionManager(tmp_path)
+    manager = DesktopSessionManager(tmp_path / "workspace")
     manager.save(session)
-    persisted = manager._get_session_path(session.key).read_text(encoding="utf-8")
+    persisted = json.dumps(manager.read_session_file(session.key))
+    assert "native-call" in persisted
     assert "PRIVATE" not in persisted
+    assert "PRIVATE_SCREEN" in json.dumps(session.messages)
+    assert all(b"PRIVATE" not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
     newer = {"role": "tool", "tool_call_id": "native-call", "content": "FRESH_STATE"}
     compacted = compact_computer_context([call, observation, call, newer])
     assert "PRIVATE_SCREEN" not in json.dumps(compacted)
@@ -308,8 +315,9 @@ def test_capture_coordinates_reject_outside_frame_and_changed_pixels():
 
 
 async def test_agent_entry_uses_bound_task_context_and_text_only_controller(setup):
-    from collie_core.tools.computer import ComputerTool, bind_computer_service
     from nanobot.agent.tools.context import RequestContext, request_context
+
+    from collie_core.tools.computer import ComputerTool, bind_computer_service
 
     service, _, _, ctx = setup
     bind_computer_service(service)

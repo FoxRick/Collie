@@ -163,3 +163,118 @@ def test_recover_stale_runs_covers_queued(db: CollieDB) -> None:
     assert recovered == 1
     rows = db.list_runs(limit=5)
     assert rows[0]["status"] == "interrupted"
+
+
+async def test_restart_does_not_replay_claimed_maintenance(tmp_path: Path) -> None:
+    path = tmp_path / "restart.db"
+    fired = []
+
+    async def runner(auto):
+        fired.append(auto["id"])
+
+    for attempt in range(2):
+        db = CollieDB(path)
+        scheduler = AutomationScheduler(db, runner=runner)
+        try:
+            await scheduler.start()
+            task = scheduler._task
+            await scheduler.start()
+            assert scheduler._task is task
+            if not attempt:
+                db.toggle_automation("collie-memory-maintenance", True)
+                db.update_automation(
+                    "collie-memory-maintenance",
+                    next_run_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+                )
+            await scheduler._tick()
+            await scheduler._tick()
+            await asyncio.gather(*scheduler._run_tasks)
+            assert fired == ["collie-memory-maintenance"]
+            assert len(db.list_runs(routine_id="collie-memory-maintenance")) == 1
+            assert not db.get_automation("collie-gardener-suggestions")["enabled"]
+        finally:
+            await scheduler.stop()
+            db.close()
+
+
+async def test_revocation_during_start_prevents_dispatch(db: CollieDB) -> None:
+    auto = db.add_automation(
+        "Pause me",
+        schedule="00:00",
+        next_run_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+    )
+    fired = []
+
+    async def runner(row):
+        fired.append(row["id"])
+
+    async def notify(event):
+        db.toggle_automation(auto["id"], False)
+
+    scheduler = AutomationScheduler(db, broadcaster=notify, runner=runner)
+    await scheduler._tick()
+    await asyncio.gather(*scheduler._run_tasks)
+    assert not fired
+    assert db.list_runs()[0]["status"] == "skipped"
+
+
+async def test_stop_before_dispatch_releases_claim(db: CollieDB) -> None:
+    db.add_automation(
+        "Queued",
+        schedule="00:00",
+        next_run_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+    )
+    scheduler = AutomationScheduler(db)
+    await scheduler._tick()
+    await scheduler.stop()
+    assert db.list_runs()[0]["status"] == "interrupted"
+
+
+async def test_revoking_shared_delivery_while_claimed_prevents_stale_dispatch(db: CollieDB) -> None:
+    auto = db.add_automation(
+        "Shared reminder",
+        schedule="00:00",
+        next_run_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+    )
+    db.set_routine_shared_delivery(auto["id"], {"session_id": "synthetic"})
+    fired = []
+
+    async def runner(row):
+        fired.append(row["id"])
+
+    scheduler = AutomationScheduler(db, runner=runner)
+    await scheduler._tick()
+    db.set_routine_shared_delivery(auto["id"], None)
+    await asyncio.gather(*scheduler._run_tasks)
+    assert not fired
+    assert db.list_runs()[0]["status"] == "skipped"
+
+
+async def test_fast_restart_releases_running_schedule_only(db: CollieDB) -> None:
+    now = datetime.now(timezone.utc)
+    auto = db.add_automation("Restart", schedule="00:00")
+    old = db.claim_scheduled_run(
+        auto["id"],
+        scheduled_for=(now - timedelta(days=1)).isoformat(),
+        next_run_at=(now - timedelta(minutes=1)).isoformat(),
+        plan_id=None,
+        plan_version=None,
+    )
+    db.transition_run(old["id"], "running")
+    manual = db.create_run(trigger_type="manual", idempotency_key="manual-test")
+    fired = []
+
+    async def runner(row):
+        fired.append(row["id"])
+
+    scheduler = AutomationScheduler(db, runner=runner)
+    await scheduler.start()
+    try:
+        assert db.get_run(old["id"])["status"] == "interrupted"
+        assert db.get_run(manual["id"])["status"] == "queued"
+        await scheduler._tick()
+        await asyncio.gather(*scheduler._run_tasks)
+        assert fired == [auto["id"]]
+        assert len(db.list_runs(routine_id=auto["id"])) == 2
+    finally:
+        await scheduler.stop()

@@ -6,9 +6,9 @@ import asyncio
 import json
 from typing import Any
 
+from collie_core.engine.tool_api import Tool
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.services.manager import get_service_manager
-from nanobot.agent.tools.base import Tool
 
 
 def _manager() -> Any:

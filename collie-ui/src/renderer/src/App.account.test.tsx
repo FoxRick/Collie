@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollieEvent } from './lib/ipc'
+import { setEngine } from './lib/engine'
 import App from './App'
 
 const bridge = vi.hoisted(() => {
@@ -54,6 +55,8 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.clearAllMocks()
+  bridge.client.connect.mockImplementation(() => setEngine('legacy'))
+  bridge.client.disconnect.mockImplementation(() => setEngine('waiting'))
   bridge.client.getStatus.mockResolvedValue({ configured: false })
   bridge.desktopAccess.mockResolvedValue(false)
   bridge.secretCount.mockResolvedValue(0)
@@ -89,6 +92,7 @@ afterEach(async () => {
 
 async function launch(): Promise<void> {
   await act(async () => root.render(<App />))
+  await act(async () => vi.dynamicImportSettled())
 }
 
 async function click(label: string): Promise<void> {
@@ -130,6 +134,7 @@ describe('desktop account onboarding', () => {
     await launch()
     expect(previewInvite).not.toHaveBeenCalled()
     await publishAccess(true)
+    await act(async () => vi.dynamicImportSettled())
     expect(previewInvite).toHaveBeenCalledWith('ref')
     expect(container.textContent).toContain('Conversation invitation')
     expect(joinInvite).not.toHaveBeenCalled()
@@ -145,6 +150,47 @@ describe('desktop account onboarding', () => {
     expect(container.textContent).not.toContain('New conversation')
     expect(bridge.client.getStatus).not.toHaveBeenCalled()
     expect(bridge.client.connect).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the engine on retry before offering any model setup', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValue(new Error('Unavailable'))
+    bridge.client.connected = false
+    vi.useFakeTimers()
+    try {
+      await act(async () => root.render(<App />))
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(container.textContent).toContain('Try again')
+      const attempts = bridge.client.getStatus.mock.calls.length
+      await click('Try again')
+      expect(bridge.client.getStatus).toHaveBeenCalledTimes(attempts + 1)
+      expect(container.textContent).not.toContain('Welcome to Collie')
+      bridge.client.connected = true
+      await act(async () => vi.advanceTimersByTimeAsync(60_000))
+      expect(container.textContent).toContain('Try again')
+      bridge.client.getStatus.mockResolvedValue({ configured: false })
+      await click('Try again')
+      expect(container.textContent).toContain('Welcome to Collie')
+    } finally {
+      bridge.client.connected = true
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows migration help immediately without exposing raw errors or offering setup', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
+    window.collie.coreState = vi.fn().mockResolvedValue({
+      state: 'failed', error: "I couldn't verify your chat history. private-detail"
+    })
+    await launch()
+    expect(bridge.client.getStatus).toHaveBeenCalledOnce()
+    expect(container.textContent).toContain('Do not downgrade')
+    expect(container.textContent).not.toContain('private-detail')
+    expect(container.textContent).not.toContain('Try again')
+    expect(container.textContent).not.toContain('Welcome to Collie')
+    await publishAccess(false)
+    expect(container.textContent).toContain('Sign in to Collie')
   })
 
   it('opens model setup after sign-in and restores the root gate when access ends', async () => {
@@ -213,6 +259,20 @@ describe('desktop account onboarding', () => {
       [expect.objectContaining({ name: 'sample.txt' })], expect.anything(), undefined, expect.anything())
     expect(container.querySelector('textarea')?.value).toBe('')
     expect(container.textContent).not.toContain('sample.txt')
+  })
+
+  it('shows repair steps immediately for an invalid installation', async () => {
+    bridge.desktopAccess.mockResolvedValue(true)
+    bridge.client.getStatus.mockRejectedValueOnce(new Error('Unavailable'))
+    window.collie.coreState = vi.fn().mockResolvedValue({
+      state: 'failed', error: 'I could not verify the bundled Node runtime. Please repair Collie.'
+    })
+    await launch()
+    expect(bridge.client.getStatus).toHaveBeenCalledOnce()
+    expect(container.querySelector('h1')?.textContent).toBe('Collie needs repair')
+    expect(container.textContent).toContain('run the official installer')
+    expect(container.textContent).not.toContain('Try again')
+    expect(container.textContent).not.toContain('Node runtime')
   })
 
   it('opens existing configured profiles directly', async () => {

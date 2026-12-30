@@ -10,9 +10,9 @@ import math
 from datetime import date, timedelta
 from typing import Any
 
+from collie_core.engine.tool_api import Tool, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk
 from collie_core.tools.life_db import life_db
-from nanobot.agent.tools.base import Tool, tool_parameters
 
 __all__ = ["HealthTool"]
 

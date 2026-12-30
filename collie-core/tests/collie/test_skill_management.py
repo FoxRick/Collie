@@ -3,13 +3,13 @@
 from pathlib import Path
 
 import pytest
+from nanobot.agent.context import ContextBuilder
 
 from collie_core.db import CollieDB
 from collie_core.settings import build_config
 from collie_core.skills import SkillManager
 from collie_core.tools.capabilities import LoadSkillTool, create_workspace_skill
 from collie_core.tools.skill_management import ManageSkillTool, bind_skill_manager
-from nanobot.agent.context import ContextBuilder
 
 
 @pytest.mark.asyncio

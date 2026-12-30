@@ -44,11 +44,22 @@ try {
   const paths = prepareReleaseOutput(provenance)
   runNpm(['run', 'build'])
   runNpm(['run', 'stage:core'])
-  runNpm(['exec', '--', 'electron-builder', `--config.directories.output=${paths.staging}`])
+  runNpm(['exec', '--', 'electron-builder', '--publish', 'never', `--config.directories.output=${paths.staging}`])
+  run(process.execPath, [join(__dirname, 'smoke-packaged-core.cjs')], {
+    env: {
+      ...process.env,
+      COLLIE_PACKAGED_RESOURCES: join(paths.staging, 'win-unpacked', 'resources')
+    }
+  })
   moveReleaseArtifacts(paths, provenance)
   writeManifest(paths.release)
   verifyManifest(paths.release)
-  const python = resolve(repositoryRoot, 'collie-core', '.venv', 'Scripts', 'python.exe')
+  const python = resolve(
+    repositoryRoot,
+    process.env.COLLIE_NEXT_VENV === 'release' ? '.venv-next/release' :
+      process.env.COLLIE_NEXT_VENV === '1' ? '.venv-next' : 'collie-core/.venv',
+    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+  )
   if (!existsSync(python)) throw new Error(`Release validator Python is missing: ${python}`)
   run(python, [resolve(repositoryRoot, 'tools', 'validate_release_artifacts.py'), paths.release])
   removeStagingOutput(paths)

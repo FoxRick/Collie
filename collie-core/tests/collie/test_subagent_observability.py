@@ -14,18 +14,30 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-from collie_core.ipc.server import CollieIPCServer
-from collie_core.runtime import CollieRuntime
 from nanobot.agent import SubagentManager
 from nanobot.agent.runner import AgentRunResult
-from nanobot.agent.subagent import SubagentStatus
+from nanobot.agent.tools.context import RequestContext, request_context
 from nanobot.bus.queue import MessageBus
 from nanobot.providers.base import GenerationSettings, LLMProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from collie_core.engine.children import CollieChildren
+from collie_core.engine.metadata import upstream_active
+from collie_core.ipc.server import CollieIPCServer
+from collie_core.runtime import CollieRuntime
 
-def _manager(tmp_path, **kw) -> SubagentManager:
+
+def _manager(tmp_path, **kw) -> CollieChildren | SubagentManager:
+    if upstream_active():
+        return CollieChildren(
+            bus=MessageBus(),
+            workspace=tmp_path,
+            settings=SimpleNamespace(
+                max_concurrent_subagents=3, max_tool_result_chars=16000, max_tool_iterations=4
+            ),
+            consolidator=MagicMock(),
+            **kw,
+        )
     defaults = dict(
         workspace=tmp_path,
         bus=MessageBus(),
@@ -45,7 +57,7 @@ def _spawn_kwargs(session_key: str, task: str, **extra) -> dict:
     """Spawn kwargs scoped to a collie conversation session."""
     return {
         "task": task,
-        "origin_channel": "collie",
+        "origin_channel": session_key.split(":", 1)[0],
         "origin_chat_id": session_key.rsplit(":", 1)[-1],
         "session_key": session_key,
         "runtime": _runtime(),
@@ -53,10 +65,25 @@ def _spawn_kwargs(session_key: str, task: str, **extra) -> dict:
     }
 
 
-async def _drain(sm: SubagentManager) -> None:
-    tasks = [t for t in sm._running_tasks.values() if not t.done()]
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+async def _spawn(sm, **kwargs):
+    permission = {"origin": "chat", "execution_mode": "execute"}
+    kwargs.setdefault("label", "Helper")
+    request = RequestContext(
+        channel=kwargs["origin_channel"],
+        chat_id=kwargs["origin_chat_id"],
+        session_key=kwargs["session_key"],
+        runtime=kwargs["runtime"],
+        metadata={"permission_context": permission},
+        **({"attributes": {"permission_context": permission}} if upstream_active() else {}),
+    )
+    with request_context(request):
+        return await sm.spawn(**kwargs)
+
+
+async def _drain(sm: CollieChildren | SubagentManager) -> None:
+    async with asyncio.timeout(5):
+        while sm.get_running_count():
+            await asyncio.sleep(0)
     await asyncio.sleep(0)
 
 
@@ -76,12 +103,11 @@ class TestSettledRetention:
                 stop_reason="completed",
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            result = await sm.spawn(
-                **_spawn_kwargs("collie:conv-1", "Plan Barcelona", label="Trip Planner")
-            )
-            task_id = result.split("id: ")[1].split(")")[0]
-            await _drain(sm)
+        result = await _spawn(
+            sm, **_spawn_kwargs("collie:conv-1", "Plan Barcelona", label="Trip Planner")
+        )
+        task_id = result.split("id: ")[1].split(")")[0]
+        await _drain(sm)
 
         assert sm.get_running_count() == 0
         recent = sm.get_recent_statuses_by_session("collie:conv-1")
@@ -105,9 +131,8 @@ class TestSettledRetention:
                 tool_events=[{"name": "read_file", "status": "error", "detail": "nope"}],
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "Do the thing"))
-            await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Do the thing"))
+        await _drain(sm)
 
         recent = sm.get_recent_statuses_by_session("collie:conv-1")
         assert len(recent) == 1
@@ -118,9 +143,8 @@ class TestSettledRetention:
     async def test_exception_records_error_outcome(self, tmp_path) -> None:
         sm = _manager(tmp_path)
         sm.runner.run = AsyncMock(side_effect=RuntimeError("LLM down"))
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "Do the thing"))
-            await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Do the thing"))
+        await _drain(sm)
 
         recent = sm.get_recent_statuses_by_session("collie:conv-1")
         assert len(recent) == 1
@@ -136,10 +160,9 @@ class TestSettledRetention:
             await asyncio.sleep(30)
 
         sm.runner.run = AsyncMock(side_effect=_slow_run)
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "Do the thing", label="Web Searcher"))
-            cancelled = await sm.cancel_by_session("collie:conv-1")
-            await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Do the thing", label="Web Searcher"))
+        cancelled = await sm.cancel_by_session("collie:conv-1")
+        await _drain(sm)
 
         assert cancelled == 1
         recent = sm.get_recent_statuses_by_session("collie:conv-1")
@@ -158,22 +181,21 @@ class TestSettledRetention:
                 stop_reason="completed",
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            first = (
-                (await sm.spawn(**_spawn_kwargs("collie:conv-1", "First", label="A")))
-                .split("id: ")[1]
-                .split(")")[0]
-            )
-            await _drain(sm)
-            await asyncio.sleep(0.02)
-            second = (
-                (await sm.spawn(**_spawn_kwargs("collie:conv-1", "Second", label="B")))
-                .split("id: ")[1]
-                .split(")")[0]
-            )
-            await _drain(sm)
-            await sm.spawn(**_spawn_kwargs("collie:conv-2", "Other conv", label="C"))
-            await _drain(sm)
+        first = (
+            (await _spawn(sm, **_spawn_kwargs("collie:conv-1", "First", label="A")))
+            .split("id: ")[1]
+            .split(")")[0]
+        )
+        await _drain(sm)
+        await asyncio.sleep(0.02)
+        second = (
+            (await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Second", label="B")))
+            .split("id: ")[1]
+            .split(")")[0]
+        )
+        await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-2", "Other conv", label="C"))
+        await _drain(sm)
 
         rows = sm.get_recent_statuses_by_session("collie:conv-1")
         assert [r["id"] for r in rows] == [second, first]
@@ -189,19 +211,31 @@ class TestSettledRetention:
                 stop_reason="completed",
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            for index in range(5):
-                await sm.spawn(
-                    **_spawn_kwargs("collie:conv-1", f"Task {index}", label=f"Agent {index}")
-                )
-                await _drain(sm)
+        for index in range(5):
+            await _spawn(
+                sm, **_spawn_kwargs("collie:conv-1", f"Task {index}", label=f"Agent {index}")
+            )
+            await _drain(sm)
 
         rows = sm.get_recent_statuses_by_session("collie:conv-1")
         assert len(rows) == 3
         # Oldest dropped; newest retained.
         assert [r["name"] for r in rows] == ["Agent 4", "Agent 3", "Agent 2"]
 
-    def test_status_defaults_stay_optional(self) -> None:
+    @pytest.mark.asyncio
+    async def test_status_defaults_stay_optional(self, tmp_path) -> None:
+        if upstream_active():
+            sm = _manager(tmp_path)
+            await _spawn(sm, **_spawn_kwargs("collie:conv-1", "In progress"))
+            try:
+                status = sm.get_running_statuses()[0]
+                assert status.get("ended_at") is None and status.get("outcome") is None
+                assert status["session_key"] == "collie:conv-1"
+            finally:
+                await sm.cancel_all()
+            return
+        from nanobot.agent.subagent import SubagentStatus
+
         status = SubagentStatus(task_id="t", label="l", task_description="d", started_at=1.0)
         assert status.ended_at is None
         assert status.outcome is None
@@ -220,10 +254,20 @@ class TestSettledRetention:
                 tool_events=[{"name": "read_file", "status": "ok", "detail": "x"}],
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "Do the thing", label="Trip Planner"))
-            await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Do the thing", label="Trip Planner"))
+        await _drain(sm)
 
+        if isinstance(sm, CollieChildren):
+            retained = sm.get_recent_statuses()
+            assert len(retained) == 1
+            row = retained[0]
+            assert not {"tool_events", "usage", "error", "stop_reason", "iteration"} & row.keys()
+            assert row["session_key"] == "collie:conv-1"
+            assert row["name"] == "Trip Planner" and row["outcome"] == "ok"
+            assert row["ended_at"] >= row["started_at"]
+            row.clear()
+            assert sm.get_recent_statuses()[0]["name"] == "Trip Planner"
+            return
         retained = list(sm._recent_statuses)
         assert len(retained) == 1
         snapshot = retained[0]
@@ -255,18 +299,16 @@ class TestAllSessionGetters:
             await asyncio.sleep(30)
 
         sm.runner.run = AsyncMock(side_effect=_blocking)
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "Plan trip", label="Trip Planner"))
-            await sm.spawn(**_spawn_kwargs("telegram:42", "Send note", label="Messenger Helper"))
-            await asyncio.sleep(0.05)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "Plan trip", label="Trip Planner"))
+        await _spawn(sm, **_spawn_kwargs("telegram:42", "Send note", label="Messenger Helper"))
+        await asyncio.sleep(0.05)
 
         rows = sm.get_running_statuses()
         assert len(rows) == 2
         assert {row["session_key"] for row in rows} == {"collie:conv-1", "telegram:42"}
         assert {row["name"] for row in rows} == {"Trip Planner", "Messenger Helper"}
         # Clean up the still-running tasks.
-        for task in list(sm._running_tasks.values()):
-            task.cancel()
+        assert await sm.cancel_all() == 2
         await _drain(sm)
 
     @pytest.mark.asyncio
@@ -279,12 +321,11 @@ class TestAllSessionGetters:
                 stop_reason="completed",
             )
         )
-        with patch.object(sm, "_announce_result", new_callable=AsyncMock):
-            await sm.spawn(**_spawn_kwargs("collie:conv-1", "First", label="A"))
-            await _drain(sm)
-            await asyncio.sleep(0.02)
-            await sm.spawn(**_spawn_kwargs("telegram:42", "Second", label="B"))
-            await _drain(sm)
+        await _spawn(sm, **_spawn_kwargs("collie:conv-1", "First", label="A"))
+        await _drain(sm)
+        await asyncio.sleep(0.02)
+        await _spawn(sm, **_spawn_kwargs("telegram:42", "Second", label="B"))
+        await _drain(sm)
 
         rows = sm.get_recent_statuses()
         assert [row["name"] for row in rows] == ["B", "A"]

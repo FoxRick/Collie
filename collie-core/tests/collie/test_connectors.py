@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from collie_core.connectors import policy
 from collie_core.connectors.catalog import CONNECTOR_CATALOG, connector_def
 from collie_core.connectors.manager import ConnectorManager
 from collie_core.connectors.models import (
@@ -18,8 +19,8 @@ from collie_core.connectors.models import (
 )
 from collie_core.connectors.policy import classify_connector_tool
 from collie_core.db import CollieDB
+from collie_core.engine.connectors import ConnectorTool
 from collie_core.services.credentials import CredentialStore, secure_keychain_available
-from nanobot.agent.tools.mcp import MCPToolWrapper
 
 
 class _FakeDriver:
@@ -539,28 +540,26 @@ def test_tool_policy_combines_hints_names_and_conservative_defaults() -> None:
     )
 
 
-def test_connector_approval_preference_controls_hard_approval() -> None:
+def test_connector_approval_preference_controls_hard_approval(monkeypatch) -> None:
     read_definition = SimpleNamespace(
         name="search_pages",
         description="Search pages",
         inputSchema={"type": "object", "properties": {}},
-        annotations={"readOnlyHint": True},
+        annotations=SimpleNamespace(readOnlyHint=True, idempotentHint=False),
     )
-    always = MCPToolWrapper(
-        object(),
-        "notion_test",
-        read_definition,
-        connector_provider_id="notion",
-        connector_trusted=True,
-        connector_approval_preference="every_time",
+    owner = SimpleNamespace(
+        name="notion_test",
+        current=lambda: True,
+        config={
+            "connectorProviderId": "notion",
+            "connectorConnectionId": "account",
+            "connectorTrusted": True,
+        },
     )
-    recommended = MCPToolWrapper(
-        object(),
-        "notion_test",
-        read_definition,
-        connector_provider_id="notion",
-        connector_trusted=True,
-        connector_approval_preference="important",
-    )
-    assert always.permission_request({}).hard_approval is True
-    assert recommended.permission_request({}).hard_approval is False
+    tool = ConnectorTool(owner, object(), read_definition)
+    for preference, expected in (("every_time", True), ("important", False)):
+        grant = policy.ConnectorToolAuthority(
+            True, True, tool.schema_hash, "read", preference, tool.material_hash
+        )
+        monkeypatch.setattr(policy, "current_connector_tool_authority", lambda *_: grant)
+        assert tool.permission_request({}).hard_approval is expected

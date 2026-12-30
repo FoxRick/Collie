@@ -145,7 +145,7 @@ def build_config(db: CollieDB, *, mcp_servers: dict[str, Any] | None = None) -> 
     ``mcp_servers`` carries the connected-service MCP configs from the
     ``ServiceManager`` (Settings → Services).
     """
-    from nanobot.config.schema import Config
+    from collie_core.engine.providers import engine_config
 
     settings = db.all_settings()
     ws = ensure_workspace()
@@ -155,13 +155,21 @@ def build_config(db: CollieDB, *, mcp_servers: dict[str, Any] | None = None) -> 
     model = settings.get("provider.model") or default_model_for(provider_name)
     api_base = settings.get("provider.api_base") or None
 
-    provider_section: dict[str, Any] = {"apiKey": _api_key_for(secret_name)}
-    if settings.get("provider.auth") == "collie-managed":
+    auth = str(settings.get("provider.auth") or "").lower()
+    if auth == "collie-managed":
         # No personal key/base/model may leak into managed inference or tools.
         from collie_core.providers.managed import MODEL
 
         provider_name, model, api_base = "custom", MODEL, None
+        provider_section: dict[str, Any] = {"apiKey": None}
+    elif auth == "chatgpt-oauth":
+        from collie_core.providers.auth import CODEX_DEFAULT_MODEL
+
+        provider_name, api_base = "openai_codex", None
+        model = settings.get("provider.model") or CODEX_DEFAULT_MODEL
         provider_section = {"apiKey": None}
+    else:
+        provider_section = {"apiKey": _api_key_for(secret_name)}
     if api_base:
         provider_section["apiBase"] = api_base
 
@@ -194,4 +202,4 @@ def build_config(db: CollieDB, *, mcp_servers: dict[str, Any] | None = None) -> 
         # (where 0/negative breaks the tool loop entirely).
         data["agents"]["defaults"]["maxToolIterations"] = min(2000, max(1, iterations))
 
-    return Config.model_validate(data)
+    return engine_config(data, ws.parent)

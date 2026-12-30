@@ -1,0 +1,7 @@
+# Reviewed desktop dependency. Regenerate with python tools/check_nanobot_release.py --render VERSION
+nanobot-ai==0.5.1 \
+    --hash=sha256:b76cfd88f9a3119a12cd25d8f45bf09092afe3a7d42ecf452a70dc278e82eee0 \
+    --hash=sha256:c0ed8d93ee3e8165e1f955e1847ba97308f0f46752002b0bd972d40fe252eac6 \
+    --hash=sha256:33e90a464e4e8dcabb2b8033477fdaca4cac58bff5e3c9c08d37f6ed218a15e9 \
+    --hash=sha256:05ddf3bce83b302414a0792efb8416b26fd9534ee97a34c22dc312cc3ebd4e3b \
+    --hash=sha256:6f972f7e70bf521c155eec1869c4e034acded2f77beaf15274b2030300ba3824

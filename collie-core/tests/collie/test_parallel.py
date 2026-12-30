@@ -7,11 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.providers.base import LLMResponse, LLMUsage, ToolCallRequest
+from nanobot.utils.llm_runtime import LLMRuntime
 
 from collie_core.db import CollieDB
 from collie_core.runtime import CollieRuntime
-from nanobot.providers.base import LLMResponse, ToolCallRequest
-from nanobot.utils.llm_runtime import LLMRuntime
 
 
 class Model:
@@ -23,13 +23,13 @@ class Model:
         self.release = asyncio.Event()
         self.fail_merge = False
 
-    async def chat_with_retry(self, **kwargs):
+    async def chat_stream_with_retry(self, **kwargs):
         self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
         prompt = kwargs["messages"][-1]["content"]
         if prompt.startswith("["):
             if self.fail_merge:
                 raise ValueError("synthetic")
-            return LLMResponse("combined", usage={"total_tokens": 10})
+            return LLMResponse("combined", usage=LLMUsage.reported(input_tokens=6, output_tokens=4))
         self.active += 1
         self.peak = max(self.active, self.peak)
         if self.active == 3:
@@ -44,7 +44,9 @@ class Model:
                 )
             if prompt == "bad" or (prompt == "flaky" and self.prompts.count(prompt) == 1):
                 raise ValueError("private error")
-            return LLMResponse("draft " + prompt, usage={"total_tokens": 10})
+            return LLMResponse(
+                "draft " + prompt, usage=LLMUsage.reported(input_tokens=6, output_tokens=4)
+            )
         finally:
             self.active -= 1
 
@@ -86,6 +88,7 @@ async def desktop(tmp_path, monkeypatch):
         )
     finally:
         await ipc.stop()
+        await runtime.loop.aclose()
         db.close()
 
 
@@ -116,7 +119,7 @@ async def test_join_overlap_progress_isolation_and_budget(desktop):
         for e in d.events
         if e["type"] == "message" and e["message"]["role"] == "assistant"
     ] == ["combined"]
-    session = d.runtime.loop.sessions.get_or_create(d.runtime._desktop_session_key(d.cid))
+    session = await d.runtime.loop.sessions.state.get(d.runtime._desktop_session_key(d.cid))
     assert [m["role"] for m in session.messages] == ["user", "assistant"]
 
 
@@ -166,7 +169,9 @@ async def test_conflicting_writes_have_no_tool_or_approval_authority(desktop, mo
 
 async def test_running_specialist_excludes_batch(desktop, monkeypatch):
     d = desktop
-    monkeypatch.setattr(d.runtime.loop.subagents, "get_running_count_by_session", lambda key: 1)
+    monkeypatch.setattr(
+        d.runtime.loop.collie_children, "get_running_count_by_session", lambda key: 1
+    )
     await (await d.submit("/parallel one | two"))
     assert not d.model.calls
     assert any("specialist finish" in e.get("message", {}).get("content", "") for e in d.events)
@@ -192,7 +197,7 @@ async def test_shared_capacity_and_independent_cancellation(desktop):
 async def test_automatic_plan_and_complete_fallback(desktop):
     d = desktop
     long = "a" * 5300 + "LAST"
-    d.model.chat_with_retry = AsyncMock(
+    d.model.chat_stream_with_retry = AsyncMock(
         side_effect=[
             LLMResponse('["first","second"]'),
             LLMResponse(long),
@@ -202,7 +207,7 @@ async def test_automatic_plan_and_complete_fallback(desktop):
     )
     await (await d.submit("/parallel plan a launch"))
     assert any(long in e.get("message", {}).get("content", "") for e in d.events)
-    calls = d.model.chat_with_retry.await_args_list
+    calls = d.model.chat_stream_with_retry.await_args_list
     assert len(calls) == 4
     assert not calls[0].kwargs["tools"] and not calls[-1].kwargs["tools"]
     assert long in calls[-1].kwargs["messages"][-1]["content"]
@@ -210,15 +215,15 @@ async def test_automatic_plan_and_complete_fallback(desktop):
 
 async def test_invalid_plan_stops_before_workers(desktop):
     d = desktop
-    d.model.chat_with_retry = AsyncMock(return_value=LLMResponse('["same", "same"]'))
+    d.model.chat_stream_with_retry = AsyncMock(return_value=LLMResponse('["same", "same"]'))
     await (await d.submit("/parallel make an outline"))
-    assert d.model.chat_with_retry.await_count == 2
+    assert d.model.chat_stream_with_retry.await_count == 2
     assert any("couldn't split" in e.get("message", {}).get("content", "") for e in d.events)
 
 
 async def test_repaired_plan_keeps_original_goal(desktop):
     d = desktop
-    d.model.chat_with_retry = AsyncMock(
+    d.model.chat_stream_with_retry = AsyncMock(
         side_effect=[
             LLMResponse("malformed"),
             LLMResponse('["first","second"]'),
@@ -228,7 +233,7 @@ async def test_repaired_plan_keeps_original_goal(desktop):
         ]
     )
     await (await d.submit("/parallel two lines only"))
-    calls = d.model.chat_with_retry.await_args_list
+    calls = d.model.chat_stream_with_retry.await_args_list
     assert len(calls) == 5
     assert json.loads(calls[-1].kwargs["messages"][1]["content"])["goal"] == "two lines only"
 
@@ -253,17 +258,17 @@ async def test_calculator_round_trip(desktop):
             )
         return LLMResponse("draft")
 
-    d.model.chat_with_retry = AsyncMock(side_effect=respond)
+    d.model.chat_stream_with_retry = AsyncMock(side_effect=respond)
     await (await d.submit("/parallel multiply | summarize"))
     assert (
         "calculated 42"
-        in d.model.chat_with_retry.await_args_list[-1].kwargs["messages"][1]["content"]
+        in d.model.chat_stream_with_retry.await_args_list[-1].kwargs["messages"][1]["content"]
     )
 
 
 async def test_timeout_has_bounded_retries(desktop, monkeypatch):
     d = desktop
-    monkeypatch.setattr("collie_core.subagents.parallel.ATTEMPT_SECONDS", 0)
+    monkeypatch.setattr("collie_core.engine.parallel.ATTEMPT_SECONDS", 0)
     await asyncio.wait_for(await d.submit("/parallel a | b"), 5)
     assert d.model.active == 0
     assert len(d.model.calls) <= 4

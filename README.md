@@ -12,13 +12,13 @@ terminal. No prompt engineering. No forced subscription.
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow" alt="License: MIT"></a>
   <a href="https://github.com/FoxRick/Collie/releases"><img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0078d6" alt="Platform: Windows, macOS, Linux"></a>
-  <a href="https://github.com/FoxRick/Collie/releases"><img src="https://img.shields.io/badge/Release-v0.1.0--alpha.7.6-purple" alt="Current release: v0.1.0-alpha.7.6"></a>
+  <a href="https://github.com/FoxRick/Collie/releases"><img src="https://img.shields.io/badge/Releases-alpha-purple" alt="Alpha releases"></a>
   <a href="https://github.com/FoxRick/Collie/actions/workflows/ci.yml"><img src="https://github.com/FoxRick/Collie/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://heycollie.com"><img src="https://img.shields.io/badge/Website-heycollie.com-2ea44f" alt="heycollie.com"></a>
   <a href="https://github.com/FoxRick/Collie"><img src="https://img.shields.io/github/stars/FoxRick/Collie" alt="GitHub stars"></a>
 </p>
 
-> **Alpha release** — this repo ships a published **alpha** (`v0.1.0-alpha.7.6`)
+> **Alpha release** — this repo ships a published **alpha**
 > with installers for **Windows (x64), macOS (ARM64), and Linux (x64)**, plus
 > the full source. It's a real product you can install and talk to — but it's
 > early, so expect rough edges. The `main` branch is slightly ahead of the
@@ -117,10 +117,11 @@ are welcome too — but the normal path never requires them.
 
 **🧩 Connectors & services**
 
-- **Five official connectors are available to connect in alpha**: Notion,
-  Linear, Todoist, Atlassian, and Airtable
-- A curated connector catalogue — every other entry honestly labeled
-  *Coming soon* until it passes real-account verification
+- The [connector catalogue](collie-core/collie_core/connectors/catalog.py)
+  includes Notion, Linear, Todoist, Atlassian and Airtable. Some sign-in
+  options require secure credential storage on your device.
+- An alpha label means you can try setup. Check the connection status
+  after signing in to see which tools your account can use.
 - A flexible connection model (recipes → definitions → connections) that can
   add compatible MCP servers without a Collie release
 - Google and Microsoft service bundles in progress
@@ -171,19 +172,19 @@ are welcome too — but the normal path never requires them.
 | **📦 Your things, in one place** | Every deliverable lands in a reviewable "Your things" panel, named in plain language. |
 | **✨ Sees you thinking** | Skeleton streaming, quick-recap cards, and the "remember" pill keep you oriented. |
 | **📝 Agents, skills & routines as files** | Specialist agents, skills, and routines are plain-text files you can read, edit, and share — no programming required. |
-| **🧩 Connect the services you use** | Five official connectors are available to connect in alpha (Notion, Linear, Todoist, Atlassian, Airtable); every other catalogue entry stays labeled **Coming soon** until it passes verification. |
+| **🧩 Connect the services you use** | Explore the catalogue and check which tools are available after connecting an account. See [connection support and verification](docs/product/features/connectors.md). |
 | **📱 Collie on your phone** | Talk to Collie from Telegram, wherever you are. WhatsApp, Slack, and Discord companions are designed and on the way. |
 | **📁 Everyday tools built in** | Files, weather, reminders, memory, and more — local capabilities that work without extra accounts. |
 | **🔁 Stays current** | Rollback-safe built-in updates arrive in the app, no reinstalls. |
 
 ## Built on nanobot 🧬
 
-Collie's Python engine is an **adapted fork of
-[nanobot](https://github.com/HKUDS/nanobot)** (MIT) — the ultra-lightweight,
-open-source, self-hosted personal AI agent framework by HKUDS. We inherited
-its agent loop, providers, tools, MCP client, and WebSocket transport, keep
-the vendored engine surgical, and preserve the upstream namespace so
-improvements can flow both ways. Attribution and third-party notices live in
+This development branch uses a pinned release of
+[HKUDS/nanobot](https://github.com/HKUDS/nanobot) (MIT). Collie's
+[Python adapters](collie-core/collie_core/engine/) connect the upstream
+agent loop to desktop chat, approved tools, sessions, and providers.
+See the [core guide](collie-core/README.md) for upgrade checks.
+Attribution and third-party notices live in
 [collie-core/THIRD_PARTY_NOTICES.md](collie-core/THIRD_PARTY_NOTICES.md).
 
 ## Getting started
@@ -234,24 +235,26 @@ The alpha installers are built on **Windows (x64)**, **macOS (ARM64)**, and
 **Linux (x64)**; the app also builds and runs from source on Linux for
 development. You need Python 3.12, Node.js, and npm:
 
-> Versioning note: the repo carries two versions that move independently —
-> the desktop app (`collie-ui/package.json`, e.g. `0.1.0-alpha.7.6`) and the
-> Python core (`collie-core/pyproject.toml`, e.g. `0.2.2`). A release tag
-> tracks the app version.
+> Release tags track the desktop version in `collie-ui/package.json`.
+> `collie-core/pyproject.toml` records the Python package version and the
+> separate `nanobot-ai` dependency pin.
+
+Start at the repository root with a fresh virtual environment. The preview
+root below keeps Electron and core data separate from installed profiles.
 
 ```powershell
+py -3.12 -m venv .venv-next
+.\.venv-next\Scripts\python.exe -I tools\build_upstream.py --install --build
 cd collie-core
-py -3.12 -m venv .venv
-.\\.venv\\Scripts\\python.exe -m pip install --upgrade pip
-.\\.venv\\Scripts\\python.exe -m pip install -e ".[dev]"
-.\\.venv\\Scripts\\python.exe -m pytest tests -q
-.\\.venv\\Scripts\\python.exe -m ruff check nanobot collie_core tests
+..\.venv-next\Scripts\python.exe -m pytest tests -q
+..\.venv-next\Scripts\python.exe -m ruff check collie_core tests
 
-cd ..\\collie-ui
+cd ..\collie-ui
 npm ci
 npm test
 npm run typecheck
 npm run build
+$env:COLLIE_PREVIEW_ROOT = Join-Path $env:TEMP "collie-preview-$([guid]::NewGuid())"
 npm run dev
 ```
 
@@ -265,11 +268,30 @@ Do not publish an installer from a local `dist` directory: release candidates
 must pass the documented clean-machine and immutable-artifact checks in
 [docs/operations/release/](docs/operations/release/).
 
+### Quick feedback during development
+
+From `collie-ui`, run `npm run test:fast` after setup. It uses the test environment
+in `collie-core/.venv` or falls back to `.venv-next`. It launches the core with a
+disposable profile, checks a streamed reply from a local test provider and
+verifies saved messages after shutdown. It then runs focused UI and packaging
+tests with two workers. No account, live key or installer is required.
+Keep the full suites and packaged checks for release validation.
+
+On Windows with Node 22 or later, run `npm run benchmark:core` against
+`collie-ui/dist/win-unpacked/resources` or set `COLLIE_PACKAGED_RESOURCES`
+to another unpacked resources directory. Use `-- --package-version 0.8.0-alpha.1`
+when measuring that earlier build. Cold means a fresh profile with Windows
+caches untouched. Warm runs reuse it. The JSON report covers the Python
+process through authenticated ping, plus idle CPU and working set. It excludes
+Electron and model response time. Set budgets with `--max-cold-ms`,
+`--max-warm-ms`, `--max-cpu-percent` and `--max-working-set-mib` after the
+npm argument separator. The slowest warm run must meet its budget.
+
 ## Architecture
 
 ```text
-collie-core/   Python 3.11+ runtime (adapted from nanobot)
-  ├─ agent loop, providers, tools, MCP client, WebSocket transport  (vendored nanobot)
+collie-core/   Python 3.11+ runtime
+  ├─ collie_core/engine/ adapters for the installed nanobot-ai wheel
   ├─ permissions engine — broker → classifier → evaluator → store
   ├─ SQLite settings & memory
   ├─ services + OAuth, connectors catalogue, routines & automations
@@ -306,9 +328,8 @@ Honest status of what's next:
   panel; one-tap undo for file changes; per-folder file consent; collapsible
   sidebar; subagent observability; skeleton streaming, quick-recap cards, and
   the remember pill; the Border Collie companion; onboarding (paste-key connect
-  + models.dev catalogue + starter conversation); five connectors (Notion,
-  Linear, Todoist, Atlassian, Airtable); Telegram messenger; optional Collie
-  account sign-in (identity only, browser magic-link); in-app feedback.
+  + models.dev catalogue + starter conversation), the connector catalogue,
+  Telegram messenger, Collie account sign-in and in-app feedback.
 - **In progress (gated / not yet available to users):** a hosted "Collie AI"
   managed model route (implemented, disabled by default, pilot only — no
   public endpoint yet); requester-owned shared sessions across computers

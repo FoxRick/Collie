@@ -1,3 +1,5 @@
+import { useEngine } from '../lib/engine'
+import { supports, commandCapability, slashCapability } from '../../../shared/engine'
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import {
   collieClient,
@@ -149,6 +151,10 @@ export default function ChatScreen({
   onRedoOnboarding,
   autoOpenStarter = false
 }: Props): React.JSX.Element {
+  const engine = useEngine()
+  const skills = supports(engine, 'skills')
+  const agents = supports(engine, 'subagents')
+  const temporary = supports(engine, 'temporary_chat')
   const [temporaryOpen, setTemporaryOpen] = useState(false)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -829,7 +835,7 @@ export default function ChatScreen({
   // A committed answer may arrive before thinking and agent status settle.
   // Keep the offer pending until idle, but discard it if its context changes.
   const skillOfferRelevant = Boolean(
-    skillOffer && activeView === 'chat' && !temporaryOpen && activeId &&
+    skills && skillOffer && activeView === 'chat' && !temporaryOpen && activeId &&
     messages.at(-1)?.id === skillOffer && messages.at(-1)?.conversation_id === activeId &&
     !errorText && !visibleApprovals.length && runtimeStatus.configured !== false &&
     !draftText && !draftAttachments.length &&
@@ -868,6 +874,11 @@ export default function ChatScreen({
 
   const send = useCallback(
     async (text: string, attachments: AttachmentDraft[]): Promise<boolean> => {
+      const required = commandCapability('chat', { content: text })
+      if (engine === 'waiting' || engine === 'incompatible' || (required && !supports(engine, required))) {
+        setErrorText('This request is unavailable. Check the local engine in Settings under Updates.')
+        return false
+      }
       setSkillOffer(null)
       setErrorText('')
       setProviderRecovery(false)
@@ -952,6 +963,7 @@ export default function ChatScreen({
       isWorkActive,
       runtimeStatus.configured,
       openConversation,
+      engine,
       refreshCommandCatalog,
       refreshConversations,
       stopStreamReveal
@@ -1235,7 +1247,7 @@ export default function ChatScreen({
         onNavigate={(view) => { setTemporaryOpen(false); onNavigate(view) }}
         onSelect={selectConversation}
         onNewChat={() => { setTemporaryOpen(false); newChat() }}
-        onTemporaryChat={() => { onNavigate('chat'); setTemporaryOpen(true) }}
+        onTemporaryChat={temporary ? () => { onNavigate('chat'); setTemporaryOpen(true) } : undefined}
         onDelete={(id) => void deleteConversation(id)}
         workspace={currentProject}
         projects={projects}
@@ -1243,7 +1255,12 @@ export default function ChatScreen({
         onAddProject={() => void addProject()}
       />
       {temporaryOpen ? (
-        <TemporaryChat onClose={() => setTemporaryOpen(false)} />
+        temporary ? <TemporaryChat onClose={() => setTemporaryOpen(false)} /> : (
+          <main className="p-6">
+            <p role="status">Temporary chat is unavailable. Your draft was cleared.</p>
+            <button className="secondary-button" onClick={() => setTemporaryOpen(false)}>Close</button>
+          </main>
+        )
       ) : activeView === 'settings' ? (
         <main className="settings-workspace min-w-0 flex-1 overflow-hidden">
           <SettingsScreen
@@ -1253,11 +1270,11 @@ export default function ChatScreen({
           />
         </main>
       ) : activeView === 'agents' ? (
-        <AgentsScreen />
+        agents ? <AgentsScreen key={String(skills)} /> : <UnavailableFeature name="Agents" />
       ) : activeView === 'skills' ? (
-        <SkillsScreen />
+        skills ? <SkillsScreen /> : <UnavailableFeature name="Skills" />
       ) : activeView === 'loops' ? (
-        <RoutinesScreen />
+        supports(engine, 'routines') ? <RoutinesScreen /> : <UnavailableFeature name="Routines" />
       ) : activeView === 'connectors' ? (
         <ConnectorsScreen />
       ) : activeView === 'shared' ? (
@@ -1363,7 +1380,12 @@ export default function ChatScreen({
           ) : null}
           <BrowserPanel key={`browser-${activeId}`} conversationId={activeId} />
           <ComputerPanel key={`computer-${activeId}`} conversationId={activeId} />
-          {runtimeStatus.configured === false && (
+          {engine === 'waiting' || engine === 'incompatible' ? (
+            <p role="status" className="mx-4 mb-2 text-sm">
+              {engine === 'waiting' ? 'Waiting for the local engine to reconnect…'
+                : 'Collie could not verify this engine. Restart the app or check Settings under Updates.'}
+            </p>
+          ) : runtimeStatus.configured === false && (
             <div className="mx-4 mb-2 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
               style={{ borderColor: 'var(--collie-border)' }}>
               <span>Connect a model to get AI replies.</span>
@@ -1390,6 +1412,7 @@ export default function ChatScreen({
               setText={setDraftText}
               attachments={draftAttachments}
               setAttachments={setDraftAttachments}
+              sendDisabled={engine === 'waiting' || engine === 'incompatible'}
               onSend={send}
               onStop={() => void stop()}
               busy={isWorkActive}
@@ -1413,7 +1436,14 @@ export default function ChatScreen({
               conversationId={activeId}
               onPrepareVoice={() => collieClient.prepareVoice()}
               onTranscribe={async (audio) => (await collieClient.transcribe(audio)).text}
-              commandCatalog={commandCatalog}
+              commandCatalog={{
+                agents: agents ? commandCatalog.agents : [],
+                skills: skills ? commandCatalog.skills : [],
+                commands: commandCatalog.commands.filter(({ name }) => {
+                  const feature = slashCapability(name)
+                  return !feature || supports(engine, feature)
+                })
+              }}
               taskProgress={activeTask && !isTaskTerminal(activeTask) ? activeTask : null}
               autofocus={autoOpenStarter}
             />
@@ -1448,5 +1478,15 @@ export default function ChatScreen({
         </div>
       ) : null}
     </div>
+  )
+}
+
+function UnavailableFeature({ name }: { name: string }): React.JSX.Element {
+  return (
+    <main className="p-6">
+      <h1>{name}</h1>
+      <p role="status">These controls are unavailable until a compatible engine connects.
+        Check Settings under Updates. Your saved settings are unchanged.</p>
+    </main>
   )
 }

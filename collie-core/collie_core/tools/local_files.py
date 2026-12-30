@@ -14,17 +14,23 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from collie_core.engine.file_access import (
+    file_grant,
+    has_reparse_component,
+    is_local_filesystem_path,
+)
+from collie_core.engine.tool_api import (
+    Tool,
+    ToolResult,
+    WorkspaceBoundaryError,
+    current_request_context,
+    current_tool_workspace,
+    is_path_within,
+    tool_parameters,
+)
 from collie_core.permissions.broker import PermissionDeniedError
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.undo.journal import discard_write, record_write
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
-from nanobot.agent.tools.context import current_request_context
-from nanobot.security.workspace_access import (
-    current_tool_workspace,
-    is_local_filesystem_path,
-    live_local_file_scope,
-)
-from nanobot.security.workspace_policy import WorkspaceBoundaryError, is_path_within
 
 __all__ = ["LocalFilesTool"]
 
@@ -88,26 +94,6 @@ def _is_filesystem_root(path: Path) -> bool:
     return bool(anchor and path == anchor)
 
 
-def _has_reparse_component(path: Path) -> bool:
-    """Refuse symlink/junction hops instead of authorizing through them."""
-    if not path.is_absolute():
-        return True
-    current = Path(path.anchor)
-    for part in path.parts[1:]:
-        current /= part
-        try:
-            details = os.lstat(current)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return True
-        if current.is_symlink() or bool(
-            getattr(details, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
-        ):
-            return True
-    return False
-
-
 def _current_conversation_id() -> str:
     """Return the active conversation id, or ``""`` when untracked."""
     context = current_request_context()
@@ -121,66 +107,7 @@ def _current_conversation_id() -> str:
 
 
 def _scope_roots(access: Any) -> tuple[list[Path], bool]:
-    """Return explicit file roots, accepting the staged scope API defensively."""
-    scope = getattr(access, "scope", None)
-    unrestricted = bool(
-        getattr(access, "unrestricted_local_files", False)
-        or getattr(scope, "unrestricted_local_files", False)
-    )
-    raw_roots = (
-        getattr(access, "allowed_local_file_roots", None)
-        or getattr(access, "local_file_roots", None)
-        or getattr(scope, "allowed_local_file_roots", None)
-        or getattr(scope, "local_file_roots", None)
-        or ()
-    )
-    roots: list[Path] = []
-    for raw_root in raw_roots:
-        try:
-            root = Path(raw_root).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            continue
-        if (
-            root.is_dir()
-            and is_local_filesystem_path(root)
-            and not _is_unc_or_device_path(root)
-            and not _is_filesystem_root(root)
-        ):
-            roots.append(root)
-
-    # A live mid-turn override (set when the user changes file access while a
-    # turn is running) wins over the turn-bound scope: it is the freshest user
-    # consent and applies immediately instead of on the next message.
-    conversation_id = _current_conversation_id()
-    if conversation_id:
-        live = live_local_file_scope(conversation_id)
-        if live is not None:
-            live_roots, live_unrestricted = live
-            if live_unrestricted:
-                return [], True
-            if live_roots:
-                return list(live_roots), False
-            # An empty override means "selected folder" with no project yet;
-            # fall through to the project fallback below.
-
-    # Until all callers supply the new fields, a selected/restricted project
-    # remains a safe compatibility root.  A legacy full turn is intentionally
-    # still bounded to its selected project; only the explicit new flag grants
-    # disk-wide local-file access.
-    if not roots and not unrestricted:
-        fallback = getattr(access, "allowed_root", None) or getattr(access, "project_path", None)
-        if fallback is not None:
-            try:
-                root = Path(fallback).expanduser().resolve(strict=True)
-            except (OSError, RuntimeError, TypeError, ValueError):
-                root = None
-            if (
-                root is not None
-                and root.is_dir()
-                and is_local_filesystem_path(root)
-                and not _is_unc_or_device_path(root)
-            ):
-                roots.append(root)
+    roots, unrestricted, _ = file_grant(access, _current_conversation_id())
     return roots, unrestricted
 
 
@@ -192,15 +119,15 @@ def _resolve_local_path(path: str, *, allow_directory: bool) -> tuple[Path, bool
         raise _LocalFileError("Network and device paths are not available to local file tools.")
 
     access = current_tool_workspace(None)
-    roots, unrestricted = _scope_roots(access)
-    anchor = roots[0] if roots else getattr(access, "project_path", None)
+    roots, unrestricted, anchor = file_grant(access, _current_conversation_id())
     if anchor is None:
         raise _LocalFileError("Local file access has not been configured for this task.")
-    anchor = Path(anchor).expanduser().resolve(strict=True)
     candidate = entered if entered.is_absolute() else anchor / entered
     if _is_unc_or_device_path(candidate):
         raise _LocalFileError("Network and device paths are not available to local file tools.")
-    if _has_reparse_component(candidate):
+    if not is_local_filesystem_path(candidate):
+        raise _LocalFileError("Network drives are not available to local file tools.")
+    if has_reparse_component(candidate):
         raise _LocalFileError("Symlink and junction paths are not available to local file tools.")
     try:
         target = candidate.resolve(strict=False)

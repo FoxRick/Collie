@@ -16,8 +16,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.agent.memory import MemoryStore
+from nanobot.session.manager import SessionManager
 
 from collie_core.automations.scheduler import (
     GARDENER_AUTOMATIONS,
@@ -32,8 +35,6 @@ from collie_core.memory.dream import (
     run_dream,
 )
 from collie_core.versions import VersionStore
-from nanobot.agent.memory import MemoryStore
-from nanobot.session.manager import SessionManager
 
 
 class FakeRunner:
@@ -61,13 +62,10 @@ class FakeLoop:
         self.workspace = workspace
         self.context = SimpleNamespace(memory=MemoryStore(workspace))
         self.subagents = FakeSubagents()
+        self.sessions = SimpleNamespace(state=AsyncMock())
 
     def llm_runtime(self) -> Any:
         return SimpleNamespace(model="fake-model")
-
-    @property
-    def sessions(self) -> Any:
-        return SimpleNamespace(sessions_dir=Path(self.workspace) / "sessions")
 
 
 def _result(content: str, stop_reason: str = "completed") -> Any:
@@ -92,6 +90,7 @@ def _seed_dream_sessions(workspace: Path, count: int) -> None:
 @pytest.fixture()
 def db(tmp_path: Path) -> CollieDB:
     d = CollieDB(tmp_path / "collie.db")
+    d.create_conversation(conv_id="conv-1")
     yield d
     d.close()
 
@@ -105,7 +104,7 @@ async def test_dream_proposes_pending_and_advances_cursor(tmp_path: Path, db: Co
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("User prefers concise replies.")
+    store.append_history("User prefers concise replies.", session_key="collie:conv-1")
     built = store.build_dream_prompt()
     assert built is not None
     _, cursor = built
@@ -131,7 +130,13 @@ async def test_dream_proposes_pending_and_advances_cursor(tmp_path: Path, db: Co
     # Bounded, read-only, tool-less turn: exactly one model call.
     spec = loop.subagents.runner.specs[0]
     assert spec.max_iterations == 1
-    assert spec.execution_posture == "read_only"
+    assert spec.finalize_on_max_iterations is False
+    assert spec.checkpoint_callback is None
+    if hasattr(spec, "execution_posture"):
+        assert spec.execution_posture == "read_only"
+    else:
+        with pytest.raises(ValueError, match="single-turn budget"):
+            await spec.consolidate_history([])
     assert spec.session_key.startswith("dream:")
     assert not spec.tools.get_definitions()
 
@@ -147,7 +152,7 @@ async def test_apply_dream_proposal_writes_and_versions(tmp_path: Path, db: Coll
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("User prefers concise replies.")
+    store.append_history("User prefers concise replies.", session_key="collie:conv-1")
     proposed = "# Long-term Memory\n- User prefers concise replies."
     loop.subagents.runner.responses.append(_result(proposed))
 
@@ -183,7 +188,7 @@ async def test_apply_refuses_when_memory_changed_since_proposal(
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     proposed = "# Long-term Memory\n- Entry."
     loop.subagents.runner.responses.append(_result(proposed))
     versions = VersionStore(db)
@@ -208,7 +213,7 @@ async def test_dismiss_dream_proposal_discards_without_writing(
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(_result("# Long-term Memory\n- Entry."))
     await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
 
@@ -228,7 +233,7 @@ async def test_run_dream_refuses_when_a_proposal_is_already_pending(
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(_result("# Long-term Memory\n- Entry."))
     await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
 
@@ -246,7 +251,7 @@ async def test_get_dream_pending_reports_diff(tmp_path: Path, db: CollieDB) -> N
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(_result("# Long-term Memory\n- Entry."))
     await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
 
@@ -272,7 +277,7 @@ async def test_dream_no_change_second_run_advances_cursor(tmp_path: Path, db: Co
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("First entry.")
+    store.append_history("First entry.", session_key="collie:conv-1")
     built = store.build_dream_prompt()
     _, cursor1 = built
     proposed = "# Long-term Memory\n- First entry."
@@ -285,7 +290,7 @@ async def test_dream_no_change_second_run_advances_cursor(tmp_path: Path, db: Co
     )
 
     # New history arrives, but the model proposes identical content.
-    store.append_history("Second entry.")
+    store.append_history("Second entry.", session_key="collie:conv-1")
     built = store.build_dream_prompt()
     assert built is not None
     _, cursor2 = built
@@ -305,7 +310,7 @@ async def test_dream_error_does_not_advance_cursor_or_write(tmp_path: Path, db: 
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(_result("", stop_reason="error"))
 
     outcome = await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
@@ -321,7 +326,7 @@ async def test_dream_rollback_restores_prior_memory(tmp_path: Path, db: CollieDB
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("User prefers concise replies.")
+    store.append_history("User prefers concise replies.", session_key="collie:conv-1")
     proposed = "# Long-term Memory\n- User prefers concise replies."
     loop.subagents.runner.responses.append(_result(proposed))
     versions = VersionStore(db)
@@ -340,15 +345,27 @@ async def test_dream_rollback_restores_prior_memory(tmp_path: Path, db: CollieDB
 async def test_dream_prune_keeps_10(tmp_path: Path, db: CollieDB) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    _seed_dream_sessions(workspace, 12)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(_result("# Long-term Memory\n- Entry."))
-    await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
-
-    remaining = list((workspace / "sessions").glob("*.jsonl"))
-    assert len(remaining) == 10
+    if hasattr(SessionManager, "state"):
+        loop.sessions = SessionManager(workspace, sessions_root=tmp_path / "sessions")
+        state = loop.sessions.state
+        try:
+            await state.open_with_metadata("collie:conv-1", {})
+            for i in range(12):
+                await state.open_with_metadata(f"dream:{i}", {})
+            await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
+            remaining = await state.list_sessions()
+            assert sum(row["key"].startswith("dream:") for row in remaining) == 10
+            assert await state.read("collie:conv-1") is not None
+        finally:
+            await state.aclose()
+    else:
+        _seed_dream_sessions(workspace, 12)
+        await run_dream(workspace=workspace, db=db, loop=loop, version_store=VersionStore(db))
+        assert len(list((workspace / "sessions").glob("*.jsonl"))) == 10
 
 
 async def test_dream_fenced_response_is_extracted(tmp_path: Path, db: CollieDB) -> None:
@@ -356,7 +373,7 @@ async def test_dream_fenced_response_is_extracted(tmp_path: Path, db: CollieDB) 
     workspace.mkdir(parents=True, exist_ok=True)
     loop = FakeLoop(workspace)
     store = loop.context.memory
-    store.append_history("Entry.")
+    store.append_history("Entry.", session_key="collie:conv-1")
     loop.subagents.runner.responses.append(
         _result("```markdown\n# Long-term Memory\n- Entry.\n```")
     )

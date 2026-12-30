@@ -24,6 +24,7 @@ export const configureWelcomeApiKey = configureApiKeyProvider
 
 /** Turn bare URLs inside error copy into real links (warm copy, clickable help). */
 function linkify(text: string): React.ReactNode[] {
+  if (window.account?.authenticatedPilot) return [text]
   const parts = text.split(/(https?:\/\/[^\s]+)/g)
   return parts.map((part, index) =>
     /^https?:\/\//.test(part) ? (
@@ -143,15 +144,6 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
     return () => window.removeEventListener('pointerdown', onPointerDown)
   }, [])
 
-  const finish = useCallback(async (): Promise<void> => {
-    const result = await collieClient.configure()
-    if (!result.configured) {
-      throw new Error(result.error || "That didn't work. Double-check and try again?")
-    }
-    if (!mountedRef.current) return
-    onDone()
-  }, [onDone])
-
   const cancelOAuth = useCallback((kind: 'chatgpt') => {
     oauthAttemptRef.current += 1
     setBusyOAuth(null)
@@ -172,14 +164,19 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
     try {
       await collieClient.oauthLogin(kind)
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
-      await finish()
+      const result = await collieClient.configure()
+      if (!result.configured) {
+        throw new Error(result.error || "That didn't work. Double-check and try again?")
+      }
+      if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
+      onDone()
     } catch (e) {
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (oauthAttemptRef.current === attempt && mountedRef.current) setBusyOAuth(null)
     }
-  }, [finish])
+  }, [onDone])
 
   const pickProvider = useCallback(
     (value: string) => {
@@ -423,12 +420,12 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
           </div>
           <h1 className="mt-3 text-2xl font-semibold">Welcome to Collie</h1>
           <p className="mt-1" style={{ color: 'var(--collie-text-muted)' }}>
-            Your personal AI. With a dog.
+            Choose which AI to use for chat. You can change this in Settings.
           </p>
         </div>
 
         {accountAction}
-        <ManagedInferenceCard onActivated={onDone} />
+        {!window.account?.authenticatedPilot && <ManagedInferenceCard onActivated={onDone} />}
         <button
           onClick={() => void signInOAuth('chatgpt')}
           disabled={busyOAuth !== null || busyKey || busyLocal}
@@ -566,7 +563,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
                 )}
               </div>
 
-              {provider === 'anthropic' && (
+              {!window.account?.authenticatedPilot && provider === 'anthropic' && (
                 <button
                   type="button"
                   className="self-start text-sm underline"
@@ -762,7 +759,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
           </div>
         )}
 
-        <button
+        {!window.account?.authenticatedPilot && <button
           onClick={() => void window.collie?.openExternal(HELP_URL)}
           className="rounded-xl border border-dashed p-4 text-left transition hover:shadow-md"
           style={{ borderColor: 'var(--collie-border)' }}
@@ -776,7 +773,7 @@ export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props
               </div>
             </div>
           </div>
-        </button>
+        </button>}
 
         {error && (
           <div

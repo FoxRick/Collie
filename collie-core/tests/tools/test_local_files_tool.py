@@ -3,36 +3,25 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nanobot.agent.tools.context import RequestContext, request_context
 
 import collie_core.tools.local_files as local_files
 from collie_core.db import CollieDB
+from collie_core.engine.file_access import file_access_turn, set_live_local_file_scope
 from collie_core.permissions.broker import ApprovalBroker, PermissionDeniedError
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import ExecutionContext, Risk
 from collie_core.permissions.store import PermissionStore
 from collie_core.tools.local_files import LocalFilesTool
 from collie_core.undo.journal import undo_entries
-from nanobot.agent.tools.context import RequestContext, request_context
-from nanobot.security.workspace_access import (
-    bind_workspace_scope,
-    build_workspace_scope,
-    clear_live_local_file_scope,
-    reset_workspace_scope,
-    set_live_local_file_scope,
-)
 
 
 @pytest.fixture
 def scoped_tool(tmp_path: Path):
     root = tmp_path / "project"
     root.mkdir()
-    token = bind_workspace_scope(
-        build_workspace_scope(root, "restricted", source_channel="websocket")
-    )
-    try:
+    with file_access_turn("conv-undo", project_path=root):
         yield LocalFilesTool(), root
-    finally:
-        reset_workspace_scope(token)
 
 
 @pytest.mark.asyncio
@@ -106,11 +95,10 @@ async def test_local_files_rejects_symlink_even_with_full_file_access(tmp_path: 
         link.symlink_to(outside)
     except OSError as exc:
         pytest.skip(f"symlink creation unavailable: {exc}")
-    token = bind_workspace_scope(build_workspace_scope(root, "full", source_channel="websocket"))
-    try:
+    with file_access_turn(
+        "full", project_path=root, file_access_scope={"mode": "full_file_access"}
+    ):
         result = await LocalFilesTool().execute(operation="read", path="linked.txt")
-    finally:
-        reset_workspace_scope(token)
 
     assert result.is_error
     assert "Symlink" in result
@@ -300,17 +288,15 @@ async def test_local_files_mkdir_auto_allowed_inside_granted_folder(scoped_tool)
 
 
 @pytest.mark.asyncio
-async def test_live_file_access_override_applies_mid_turn(tmp_path: Path) -> None:
+async def test_live_file_access_override_applies_mid_turn(tmp_path: Path, monkeypatch) -> None:
     """A scope change while the turn runs applies to the very next tool call."""
     root = tmp_path / "project"
     root.mkdir()
     desktop = tmp_path / "desktop"
     desktop.mkdir()
-    token = bind_workspace_scope(
-        build_workspace_scope(root, "restricted", source_channel="websocket")
-    )
-    set_live_local_file_scope("conv-live", (desktop,), False)
-    try:
+    monkeypatch.setenv("COLLIE_HOME", str(tmp_path / "home"))
+    with file_access_turn("conv-live", project_path=root):
+        set_live_local_file_scope("conv-live", (desktop,), False)
         with request_context(
             RequestContext(
                 channel="collie",
@@ -331,9 +317,6 @@ async def test_live_file_access_override_applies_mid_turn(tmp_path: Path) -> Non
             )
             assert not result.is_error
             assert (desktop / "draft.txt").read_text(encoding="utf-8") == "hi"
-    finally:
-        clear_live_local_file_scope("conv-live")
-        reset_workspace_scope(token)
 
 
 def test_live_file_access_override_is_conversation_scoped(tmp_path: Path) -> None:
@@ -342,11 +325,8 @@ def test_live_file_access_override_is_conversation_scoped(tmp_path: Path) -> Non
     root.mkdir()
     desktop = tmp_path / "desktop"
     desktop.mkdir()
-    token = bind_workspace_scope(
-        build_workspace_scope(root, "restricted", source_channel="websocket")
-    )
-    set_live_local_file_scope("conv-a", (desktop,), False)
-    try:
+    with file_access_turn("conv-a", project_path=root):
+        set_live_local_file_scope("conv-a", (desktop,), False)
         with request_context(
             RequestContext(
                 channel="collie",
@@ -362,9 +342,6 @@ def test_live_file_access_override_is_conversation_scoped(tmp_path: Path) -> Non
                         "content": "no",
                     }
                 )
-    finally:
-        clear_live_local_file_scope("conv-a")
-        reset_workspace_scope(token)
 
 
 @pytest.mark.asyncio

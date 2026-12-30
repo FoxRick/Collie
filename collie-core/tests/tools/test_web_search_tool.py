@@ -2,10 +2,9 @@
 
 import httpx
 import pytest
-
 from nanobot.agent.tools.registry import is_tool_error_result
 from nanobot.agent.tools.web import WebSearchTool
-from nanobot.config.schema import WebSearchConfig
+from nanobot.agent.tools.web_config import WebSearchConfig
 
 
 def _tool(
@@ -315,7 +314,7 @@ async def test_serper_search_http_error(monkeypatch):
     tool = _tool(provider="serper", api_key="bad-serper-key")
     result = await tool.execute(query="serper")
     assert "Error: Serper search failed (403)" in result
-    assert is_tool_error_result(tool.name, result)
+    assert is_tool_error_result(result)
 
 
 @pytest.mark.asyncio
@@ -327,7 +326,7 @@ async def test_serper_search_rate_limited(monkeypatch):
     tool = _tool(provider="serper", api_key="serper-key")
     result = await tool.execute(query="serper")
     assert "Serper search rate limited" in result
-    assert is_tool_error_result(tool.name, result)
+    assert is_tool_error_result(result)
 
 
 @pytest.mark.asyncio
@@ -529,7 +528,7 @@ async def test_duckduckgo_search_passes_proxy(monkeypatch):
     monkeypatch.setattr("ddgs.DDGS", ProxyCaptorDDGS)
 
     tool = WebSearchTool(
-        config=WebSearchConfig(provider="duckduckgo"),
+        config=WebSearchConfig(provider="duckduckgo", timeout=10),
         proxy=proxy_url,
     )
     result = await tool.execute(query="test")
@@ -906,4 +905,6 @@ async def test_olostep_package_missing_returns_install_hint(monkeypatch):
     tool = _tool(provider="olostep", api_key="olostep-key")
     result = await tool.execute(query="test query")
 
-    assert result == "Error: olostep package not installed. Run: pip install olostep"
+    assert is_tool_error_result(result)
+    assert "not installed" in result
+    assert "nanobot plugins enable olostep" in result

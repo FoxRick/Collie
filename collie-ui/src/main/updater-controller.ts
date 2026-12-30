@@ -1,4 +1,5 @@
 import type { EventEmitter } from 'events'
+import { FAILED_UPDATE_COPY } from '../shared/recovery'
 import {
   emptyUpdateBootRecord,
   evaluateUpdateBootRecord,
@@ -24,6 +25,7 @@ export interface FailedUpdateInfo {
 }
 
 export interface UpdateStatus {
+  preview?: boolean
   phase: UpdatePhase
   currentVersion: string
   availableVersion?: string
@@ -62,6 +64,7 @@ export interface AutoUpdaterLike extends EventEmitter {
   autoInstallOnAppQuit: boolean
   allowPrerelease: boolean
   channel: string | null
+  allowDowngrade: boolean
   checkForUpdates(): Promise<unknown>
   downloadUpdate(): Promise<unknown>
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
@@ -96,7 +99,7 @@ export class UpdateController {
   private readonly listeners = new Set<(status: UpdateStatus) => void>()
 
   constructor(
-    private readonly updater: AutoUpdaterLike,
+    private readonly updater: AutoUpdaterLike | null,
     currentVersion: string,
     private readonly enabled: boolean,
     private readonly activeWork: ActiveWorkTracker,
@@ -104,10 +107,17 @@ export class UpdateController {
     private readonly bootRecordPath: string | null = null
   ) {
     this.status = { phase: 'idle', currentVersion }
+    if (!updater) {
+      this.status.preview = true
+      return
+    }
     updater.autoDownload = false
     updater.autoInstallOnAppQuit = false
     updater.allowPrerelease = true
     updater.channel = 'alpha'
+    // electron-updater enables downgrades in the channel setter. Older builds
+    // cannot honor the migration journal once the new core has written data.
+    updater.allowDowngrade = false
 
     // Windows updates: when the published NSIS build was produced with a
     // code-signing certificate (see collie-ui/electron-builder.yml
@@ -152,6 +162,7 @@ export class UpdateController {
   }
 
   async check(): Promise<UpdateStatus> {
+    if (!this.updater) return this.getStatus()
     if (!this.enabled) {
       this.setStatus({
         phase: 'current',
@@ -169,7 +180,7 @@ export class UpdateController {
   }
 
   async download(): Promise<UpdateStatus> {
-    if (this.status.phase !== 'available') return this.getStatus()
+    if (!this.updater || !this.enabled || this.status.phase !== 'available') return this.getStatus()
     this.setStatus({ phase: 'downloading', percent: 0 })
     try {
       await this.updater.downloadUpdate()
@@ -180,7 +191,7 @@ export class UpdateController {
   }
 
   restartAndInstall(): InstallResult {
-    if (this.status.phase !== 'ready') return { installed: false, blockedBy: ['update not ready'] }
+    if (!this.updater || !this.enabled || this.status.phase !== 'ready') return { installed: false, blockedBy: ['update not ready'] }
     const blockedBy = this.activeWork.blockers()
     if (blockedBy.length) return { installed: false, blockedBy }
     this.recordPendingInstall()
@@ -211,7 +222,7 @@ export class UpdateController {
    * when the just-installed version could not start its core.
    */
   evaluateBoot(coreHealthy: boolean): UpdateStatus {
-    if (!this.bootRecordPath) return this.getStatus()
+    if (!this.updater || !this.bootRecordPath) return this.getStatus()
     const record = readUpdateBootRecord(this.bootRecordPath)
     if (!record) return this.getStatus()
     const { evaluation, next } = evaluateUpdateBootRecord(
@@ -235,8 +246,7 @@ export class UpdateController {
       }
       this.setStatus({
         phase: 'rollback',
-        message:
-          'The last update did not start properly. Your chats and settings are safe, but this version may be unstable.'
+        message: FAILED_UPDATE_COPY
       })
     }
     return this.getStatus()
@@ -261,7 +271,7 @@ export class UpdateController {
     this.failedUpdate = null
     this.setStatus({
       phase: 'current',
-      message: 'Keeping this version. Your chats and settings stay as they are.'
+      message: 'Update notice dismissed.'
     })
     return this.getStatus()
   }

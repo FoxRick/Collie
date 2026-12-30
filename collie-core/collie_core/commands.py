@@ -8,9 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from collie_core.engine.memory import SkillsLoader
 from collie_core.permissions.broker import PermissionDeniedError
 from collie_core.permissions.models import ExecutionContext
-from nanobot.agent.skills import SkillsLoader
 
 _COMMAND = re.compile(r"^/([a-z][a-z0-9-]*)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _MODEL_IDENTITY_QUERY = re.compile(
@@ -266,7 +266,9 @@ class CommandController:
                 loop = self._loop_provider()
                 if loop is not None:
                     await loop.cancel_session(session_key)
-                    loop.sessions.delete_session(session_key)
+                    from collie_core.engine.sessions import delete_session
+
+                    await delete_session(loop.sessions, session_key)
             return {
                 "handled": True,
                 "new_conversation": origin == "desktop",

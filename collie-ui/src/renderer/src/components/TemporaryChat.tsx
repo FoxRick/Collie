@@ -12,7 +12,9 @@ export default function TemporaryChat({ onClose }: { onClose: () => void }): Rea
 
   useEffect(() => {
     let disposed = false
+    let disconnected = false
     void collieClient.command<{ session_id: string }>('temporary_open').then(({ session_id }) => {
+      if (disconnected) return
       if (disposed) {
         void collieClient.command('temporary_close', { session_id }).catch(() => {})
       } else {
@@ -21,7 +23,9 @@ export default function TemporaryChat({ onClose }: { onClose: () => void }): Rea
       }
     }).catch(() => setError("I couldn't open a temporary chat. Try again?"))
     const off = collieClient.on((event) => {
-      if (event.type === 'connection_opened') {
+      if (event.type === 'connection_opened' || event.type === 'connection_closed') {
+        disconnected = true
+        setDraft('')
         // Reconnection cannot establish ownership of the old in-memory session.
         session.current = null
         setMessages([])
@@ -50,7 +54,7 @@ export default function TemporaryChat({ onClose }: { onClose: () => void }): Rea
 
   const send = async (): Promise<void> => {
     const content = draft.trim()
-    if (!content || !ready || busy) return
+    if (!content || !ready || busy || !session.current) return
     setMessages((items) => [...items, { role: 'You', text: content }])
     setDraft('')
     setStream('')

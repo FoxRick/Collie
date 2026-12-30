@@ -102,6 +102,7 @@ vi.mock('../components/MessageList', () => ({
   )
 }))
 
+import { setEngine } from '../lib/engine'
 import ChatScreen from './ChatScreen'
 
 const conversationId = 'conversation-1'
@@ -121,6 +122,7 @@ describe('ChatScreen paced assistant completion order', () => {
     ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
       .IS_REACT_ACT_ENVIRONMENT = true
     vi.useFakeTimers()
+    setEngine('legacy')
     localStorage.clear()
     hooks.client.on.mockClear()
     hooks.client.chat.mockReset().mockResolvedValue({ conversation_id: conversationId })
@@ -148,6 +150,7 @@ describe('ChatScreen paced assistant completion order', () => {
 
   afterEach(() => {
     act(() => root.unmount())
+    setEngine('waiting')
     vi.useRealTimers()
   })
 
@@ -189,6 +192,23 @@ describe('ChatScreen paced assistant completion order', () => {
     expect(container.querySelector('ol')?.dataset.activity).toBe(phrase)
     await act(async () => hooks.listener()({ ...progress, conversation_id: conversationId, state: 'idle' }))
     expect(container.querySelector('ol')?.dataset.activity).toBeUndefined()
+  })
+
+  it('removes unsupported actions and never sends a temporary draft into saved chat', async () => {
+    act(() => container.querySelector<HTMLButtonElement>('[data-temporary]')!.click())
+    expect(container.querySelector('[data-close]')).toBeTruthy()
+    act(() => setEngine({ source: 'upstream', version: '0.5.1', capabilities: [] }))
+    expect(container.querySelector('[data-close]')).toBeNull()
+    expect(container.querySelector('form')).toBeNull()
+    expect(container.textContent).toContain('Temporary chat is unavailable')
+    act(() => container.querySelector<HTMLButtonElement>('main button')!.click())
+    await act(async () => {
+      expect(await hooks.chatInput().onSend('/skill example', [])).toBe(false)
+    })
+    expect(hooks.client.chat).not.toHaveBeenCalled()
+    act(() => setEngine({ source: 'upstream', version: '0.5.1', capabilities: ['skills'] }))
+    await act(async () => hooks.chatInput().onSend('/skill example', []))
+    expect(hooks.client.chat).toHaveBeenCalledOnce()
   })
 
   it('shows another chat approval only after opening its chat', async () => {

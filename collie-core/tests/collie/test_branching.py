@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from collie_core.branching import evidence_message
 from collie_core.db import CollieDB
+from collie_core.engine.branching import evidence_message
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.permissions.broker import ApprovalBroker
 from collie_core.permissions.evaluator import PermissionEvaluator

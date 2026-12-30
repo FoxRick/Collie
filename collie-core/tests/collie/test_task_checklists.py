@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from nanobot.agent.tools.context import RequestContext, request_context
 
 from collie_core.automations.scheduler import AutomationScheduler
 from collie_core.db import CollieDB
@@ -15,7 +16,6 @@ from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import Effect, ExecutionContext, PermissionRequest, Risk
 from collie_core.permissions.store import PermissionStore
 from collie_core.tools.task_checklists import ManageTaskChecklistTool, bind_task_checklists_db
-from nanobot.agent.tools.context import RequestContext, request_context
 
 
 @pytest.fixture()
@@ -1621,7 +1621,28 @@ async def test_scheduler_failure_marks_current_or_first_nonterminal_not_complete
     db: CollieDB,
 ) -> None:
     conversation = db.create_conversation("Routine")
-    run = _claim_plan_run(db, str(conversation["id"]))
+    plan = db.create_plan(
+        title="Scheduled work",
+        goal="Complete reviewed work",
+        plan={"steps": _steps()},
+        conversation_id=str(conversation["id"]),
+    )
+    db.approve_plan(plan["id"], plan["version"], plan["plan_hash"])
+    auto = db.add_automation(
+        "Reviewed routine",
+        schedule="09:00",
+        action_type="approved_plan",
+        plan_id=plan["id"],
+        plan_version=plan["version"],
+    )
+    run = db.claim_scheduled_run(
+        auto["id"],
+        scheduled_for="2026-01-01T09:00:00+00:00",
+        next_run_at="2026-01-02T09:00:00+00:00",
+        plan_id=plan["id"],
+        plan_version=plan["version"],
+    )
+    assert run is not None
     db.upsert_run_step(
         str(run["id"]),
         "inspect",
@@ -1642,7 +1663,8 @@ async def test_scheduler_failure_marks_current_or_first_nonterminal_not_complete
         raise RuntimeError("routine failed")
 
     scheduler = AutomationScheduler(db, runner=fail_runner)
-    await scheduler._execute_claimed({"id": "routine-test"}, run)
+    await scheduler._execute_claimed(auto, run)
+    assert db.get_run(run["id"])["status"] == "failed"
 
     steps = db.list_run_steps(str(run["id"]))
     assert steps[0]["status"] == "completed"

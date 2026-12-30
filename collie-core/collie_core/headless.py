@@ -197,13 +197,17 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, int]:
     """Map provider usage keys to the stable contract keys (zero-fill)."""
     details = usage.get("prompt_tokens_details") or {}
     return {
-        "input_tokens": int(usage.get("prompt_tokens") or 0),
-        "output_tokens": int(usage.get("completion_tokens") or 0),
+        "input_tokens": int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
         "cache_read_tokens": int(
-            details.get("cached_tokens") or usage.get("cache_read_input_tokens") or 0
+            usage.get("cache_read_tokens")
+            or details.get("cached_tokens")
+            or usage.get("cache_read_input_tokens")
+            or 0
         ),
         "cache_write_tokens": int(
-            details.get("cache_creation_input_tokens")
+            usage.get("cache_write_tokens")
+            or details.get("cache_creation_input_tokens")
             or usage.get("cache_creation_input_tokens")
             or 0
         ),
@@ -364,6 +368,10 @@ async def _run_one_in_home(args: argparse.Namespace, home: Path) -> tuple[int, d
             recorder.flush()
 
         usage = getattr(runtime.loop, "_last_usage", None) or {}
+        if outbound is not None and hasattr(runtime.loop.sessions, "state"):
+            header = await runtime.loop.sessions.state.read_header(engine_session_key)
+            if header is not None:
+                usage = header.metadata.get("_last_usage") or {}
         document["usage"] = _normalize_usage(dict(usage))
 
         record = {}

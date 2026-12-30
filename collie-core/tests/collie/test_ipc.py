@@ -15,16 +15,16 @@ import websockets
 from loguru import logger
 
 from collie_core.db import CollieDB
+from collie_core.engine.file_access import (
+    file_access_turn,
+    live_local_file_scope,
+)
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.ipc.thinking import phrase_for_state, thinking_state_for_tool
 from collie_core.permissions.broker import ApprovalBroker
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import Effect, ExecutionContext, PermissionRequest, Risk
 from collie_core.permissions.store import PermissionStore
-from nanobot.security.workspace_access import (
-    clear_live_local_file_scope,
-    live_local_file_scope,
-)
 
 
 def _free_port() -> int:
@@ -67,6 +67,23 @@ async def _connect(srv: CollieIPCServer):
     ws = await websockets.connect(f"ws://127.0.0.1:{srv.port}")
     ready = json.loads(await ws.recv())
     assert ready["type"] == "ready"
+    assert ready["protocol"] == 1
+    from collie_core.engine.metadata import upstream_active
+
+    if upstream_active():
+        from importlib.metadata import version
+
+        assert ready["engine"] == {
+            "source": "upstream",
+            "version": version("nanobot-ai"),
+            "capabilities": ["temporary_chat", "skills", "subagents", "routines"],
+        }
+    else:
+        assert ready["engine"] == {
+            "source": "vendored",
+            "version": "0.2.2",
+            "capabilities": ["temporary_chat", "skills", "subagents"],
+        }
     assert "getting ready" in ready["phrase"]
     return ws
 
@@ -287,23 +304,22 @@ async def test_set_file_access_scope_applies_live_override(
 
     granted = tmp_path / "granted"
     granted.mkdir()
-    await _send(
-        ws,
-        type="set_file_access_scope",
-        id="2",
-        conversation_id=conv["id"],
-        file_access_scope={"mode": "chosen_folders", "roots": [str(granted)]},
-    )
-    data = (await _recv_until(ws, "ok"))["data"]
-    assert data["applied"] is True
-    assert data["file_access_scope"] == {
-        "mode": "chosen_folders",
-        "roots": [str(granted.resolve())],
-    }
-    try:
+    with file_access_turn(conv["id"], project_path=tmp_path):
+        await _send(
+            ws,
+            type="set_file_access_scope",
+            id="2",
+            conversation_id=conv["id"],
+            file_access_scope={"mode": "chosen_folders", "roots": [str(granted)]},
+        )
+        data = (await _recv_until(ws, "ok"))["data"]
+        assert data["applied"] is True
+        assert data["file_access_scope"] == {
+            "mode": "chosen_folders",
+            "roots": [str(granted.resolve())],
+        }
         assert live_local_file_scope(conv["id"]) == ((granted.resolve(),), False)
-    finally:
-        clear_live_local_file_scope(conv["id"])
+    assert live_local_file_scope(conv["id"]) is None
     await ws.close()
 
 
@@ -777,8 +793,9 @@ async def test_custom_anthropic_endpoint_persists_runtime_fields(tmp_path: Path)
 async def test_title_summarizes_completed_exchange(tmp_path, question, answer):
     from types import SimpleNamespace
 
-    from collie_core.runtime import CollieRuntime
     from nanobot.providers.base import LLMResponse
+
+    from collie_core.runtime import CollieRuntime
 
     db = CollieDB(tmp_path / "titles.db")
     release = asyncio.Event()
@@ -981,8 +998,9 @@ async def test_provider_failure_is_not_a_successful_reply_or_title(tmp_path, wit
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from collie_core.runtime import CollieRuntime
     from nanobot.providers.base import LLMResponse
+
+    from collie_core.runtime import CollieRuntime
 
     db = CollieDB(tmp_path / "provider.db")
 

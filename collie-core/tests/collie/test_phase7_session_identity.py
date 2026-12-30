@@ -6,15 +6,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from nanobot.agent.loop import AgentLoop
+from nanobot.agent.subagent import SubagentManager
+from nanobot.bus.events import InboundMessage
 
 from collie_core.db import CollieDB
+from collie_core.engine.children import CollieChildren
+from collie_core.engine.metadata import upstream_active
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.messengers import MESSENGERS, MessengerManager
 from collie_core.messengers import manager as messenger_manager_module
 from collie_core.runtime import CollieRuntime
-from nanobot.agent.loop import AgentLoop
-from nanobot.agent.subagent import SubagentManager
-from nanobot.bus.events import InboundMessage
 
 EXACT_MESSENGER_IDENTITIES = (
     ("telegram", "Telegram", "telegram:-10042:topic:7", "-10042"),
@@ -242,12 +244,29 @@ async def test_runtime_lists_stops_and_deletes_work_across_all_conversation_sess
     assert runtime.session_keys_for_conversation(conversation_id) == {desktop_key}
 
 
-@pytest.mark.asyncio
-async def test_agent_loop_cancel_all_sessions_drains_root_turn_and_exact_session_subagents() -> (
-    None
-):
-    loop = AgentLoop.__new__(AgentLoop)
+def _running_manager(tmp_path, tasks):
+    """Attach already-running fixtures to each engine's actual cancellation owner."""
+    if upstream_active():
+        manager = CollieChildren(
+            workspace=tmp_path,
+            bus=MagicMock(),
+            settings=SimpleNamespace(max_concurrent_subagents=3),
+        )
+        for key, task in tasks.items():
+            row = {"id": key, "session_key": key, "phase": "running"}
+            manager._running[key] = task, row
+            task.add_done_callback(lambda finished, item=row: manager._settle(finished, item))
+        return manager
     manager = SubagentManager.__new__(SubagentManager)
+    manager._running_tasks = dict(tasks)
+    manager._session_tasks = {key: {key} for key in tasks}
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_cancel_all_sessions_drains_root_turn_and_exact_session_subagents(
+    tmp_path,
+):
     stopped: list[str] = []
 
     async def work(name: str) -> None:
@@ -255,6 +274,8 @@ async def test_agent_loop_cancel_all_sessions_drains_root_turn_and_exact_session
             await asyncio.Event().wait()
         finally:
             stopped.append(name)
+            if name == root_key and upstream_active():
+                loop._desktop_turns.pop(root_key, None)
 
     root_key = "whatsapp:15551234567"
     root_task = asyncio.create_task(work(root_key))
@@ -263,20 +284,30 @@ async def test_agent_loop_cancel_all_sessions_drains_root_turn_and_exact_session
         for _name, _label, session_key, _chat_id in EXACT_MESSENGER_IDENTITIES
     }
     await asyncio.sleep(0)
-    manager._running_tasks = {
-        f"subagent-{index}": task for index, task in enumerate(subagent_tasks.values())
-    }
-    manager._session_tasks = {
-        session_key: {f"subagent-{index}"} for index, session_key in enumerate(subagent_tasks)
-    }
-    loop.subagents = manager
-    loop._active_tasks = {root_key: [root_task]}
+    manager = _running_manager(tmp_path, subagent_tasks)
+    if upstream_active():
+        from collie_core.engine.desktop import DesktopLoop
+        from collie_core.engine.lifecycle import DesktopAdmission
+
+        loop = DesktopLoop.__new__(DesktopLoop)
+        loop.desktop_admission = DesktopAdmission()
+        loop._active_tasks = {}
+        loop._desktop_turns = {root_key: (root_task, None)}
+        loop.collie_children = manager
+    else:
+        loop = AgentLoop.__new__(AgentLoop)
+        loop.subagents = manager
+        loop._active_tasks = {root_key: [root_task]}
 
     assert await loop.cancel_all_sessions() == 4
     assert root_task.done()
     assert all(task.done() for task in subagent_tasks.values())
     assert set(stopped) == {root_key, *subagent_tasks}
     assert loop._active_tasks == {}
+    assert not manager.get_running_sessions()
+    if upstream_active():
+        assert manager.get_running_count() == 0
+        assert loop._desktop_turns == {}
 
 
 @pytest.mark.asyncio
@@ -325,8 +356,8 @@ async def test_ipc_stop_and_delete_pass_raw_conversation_id_before_session_delet
 @pytest.mark.asyncio
 async def test_subagent_cancel_all_drains_every_task_and_runtime_shutdown_uses_it(
     runtime: CollieRuntime,
+    tmp_path,
 ) -> None:
-    manager = SubagentManager.__new__(SubagentManager)
     stopped: list[str] = []
 
     async def work(name: str) -> None:
@@ -338,7 +369,7 @@ async def test_subagent_cancel_all_drains_every_task_and_runtime_shutdown_uses_i
     first = asyncio.create_task(work("first"))
     second = asyncio.create_task(work("second"))
     await asyncio.sleep(0)
-    manager._running_tasks = {"first": first, "second": second}
+    manager = _running_manager(tmp_path, {"first": first, "second": second})
 
     assert await manager.cancel_all() == 2
     assert first.done() and second.done()
@@ -357,6 +388,10 @@ async def test_subagent_cancel_all_drains_every_task_and_runtime_shutdown_uses_i
             return_value=SimpleNamespace(provider=SimpleNamespace(close=close_provider))
         ),
     )
+    if upstream_active():
+        runtime.loop.collie_children = runtime.loop.subagents
+        runtime.loop.subagents = MagicMock()
+        runtime.loop.aclose = AsyncMock(side_effect=close_provider)
 
     await runtime._shutdown_loop()
 

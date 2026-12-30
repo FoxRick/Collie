@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from nanobot.config.paths import get_runtime_subdir
+from collie_core.engine.services import things_directory
 
 __all__ = ["ThingStore"]
 
@@ -34,7 +34,7 @@ class ThingStore:
     """JSON-per-conversation thing index with atomic writes."""
 
     def __init__(self, root: Path | None = None) -> None:
-        self._dir = Path(root) if root is not None else get_runtime_subdir("things")
+        self._dir = Path(root) if root is not None else things_directory()
         self._dir.mkdir(parents=True, exist_ok=True)
 
     @property
