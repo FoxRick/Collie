@@ -2270,6 +2270,12 @@ class CollieIPCServer(
                 }
             )
 
+        def check_plan_startup() -> None:
+            # Change plan can finalize while a startup broadcast waits for a client.
+            # Use the cancellation path to preserve the terminal message and reason.
+            if run_id and (self.db.get_run(run_id) or {}).get("error_code") == "plan_superseded":
+                raise asyncio.CancelledError
+
         async def finish_material_boundary() -> None:
             if not run_id:
                 return
@@ -2452,10 +2458,12 @@ class CollieIPCServer(
                 raise asyncio.CancelledError
             turn.phase = "running"
             if run_id:
+                check_plan_startup()
                 self.db.transition_run(run_id, "running")
                 await self.broadcast({"type": "run_started", "run": self.db.get_run(run_id)})
                 await self._broadcast_task_state(self.db.get_run_task(run_id))
             await self.send_thinking(conv_id, "processing")
+            check_plan_startup()
             chat_kwargs = {
                 "conversation_id": conv_id,
                 "on_stream": on_stream,

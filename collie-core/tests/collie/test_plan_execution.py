@@ -437,7 +437,13 @@ async def test_repeated_stop_does_not_interrupt_queued_plan_cleanup(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_claim_reserves_turn_before_publishing_superseded_checklist(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("pause_at", "action"),
+    [("message", "stop"), ("message", "change_plan"), ("run_started", "change_plan")],
+)
+async def test_claim_reserves_turn_until_plan_startup_finishes(
+    tmp_path: Path, pause_at: str, action: str
+) -> None:
     db = CollieDB(tmp_path / "collie.db")
     cid = db.create_conversation("Plan")["id"]
     plan = _create_plan(db, conversation_id=cid)
@@ -460,7 +466,7 @@ async def test_claim_reserves_turn_before_publishing_superseded_checklist(tmp_pa
             replies.append(payload["type"])
 
         async def broadcast(self, payload):
-            if payload["type"] == "message" and not blocked.is_set():
+            if payload["type"] == pause_at and not blocked.is_set():
                 blocked.set()
                 await release.wait()
 
@@ -472,12 +478,27 @@ async def test_claim_reserves_turn_before_publishing_superseded_checklist(tmp_pa
         await server._cmd_chat(None, {"conversation_id": cid, "content": "Racing chat"})
         assert replies == ["error"]
         turn = server._chat_tasks[cid]
-        assert (await server._cmd_stop(None, {"conversation_id": cid}))["stopped"]
+        if action == "change_plan":
+            run_id = (await approval)["run"]["id"]
+            result = await server._cmd_change_plan(None, {"conversation_id": cid, "run_id": run_id})
+            assert result["status"] == "cancelled"
+        else:
+            assert (await server._cmd_stop(None, {"conversation_id": cid}))["stopped"]
         release.set()
         claim = await approval
         await asyncio.wait_for(turn, timeout=2)
         assert not calls
-        assert db.get_run(claim["run"]["id"])["status"] == "cancelled"
+        run = db.get_run(claim["run"]["id"])
+        assert run["status"] == "cancelled"
+        if action == "change_plan":
+            assert run["error_code"] == "plan_superseded"
+            assert (
+                sum(
+                    (message.get("task_state") or {}).get("source") == "plan_run"
+                    for message in db.get_messages(cid)
+                )
+                == 1
+            )
         assert db.get_active_task(cid) is None
     finally:
         release.set()
