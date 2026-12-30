@@ -11,7 +11,6 @@ export interface BootProbeDependencies {
   injectSecrets: (generation: number) => Promise<number>
   configure: () => Promise<{ configured?: boolean }>
   wakeMessengers: () => Promise<unknown>
-  isConnected: () => boolean
   applyState: (state: BootProbeState) => void
 }
 
@@ -84,7 +83,10 @@ export class BootProbeController {
   private injectOnce(generation: number): Promise<number> {
     let injection = this.injectionByGeneration.get(generation)
     if (!injection) {
-      injection = this.dependencies.injectSecrets(generation)
+      injection = this.dependencies.injectSecrets(generation).catch((error) => {
+        this.injectionByGeneration.delete(generation)
+        throw error
+      })
       this.injectionByGeneration.set(generation, injection)
     }
     return injection
@@ -150,12 +152,8 @@ export class BootProbeController {
     }
 
     if (!this.isCurrent(generation)) return
-    this.commit(
-      generation,
-      this.dependencies.isConnected()
-        ? { screen: 'welcome' }
-        : { screen: 'offline', offlineMessage: OFFLINE_MESSAGE }
-    )
+    // A live socket alone cannot tell us whether this profile needs setup.
+    this.commit(generation, { screen: 'offline', offlineMessage: OFFLINE_MESSAGE })
   }
 
   private delay(): Promise<void> {
