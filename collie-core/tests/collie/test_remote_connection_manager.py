@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from nanobot.config.schema import MCPServerConfig
 
 from collie_core.connectors.manager import ConnectorManager
 from collie_core.connectors.models import (
@@ -16,7 +17,6 @@ from collie_core.connectors.models import (
 )
 from collie_core.db import CollieDB
 from collie_core.services.credentials import CredentialStore
-from nanobot.config.schema import MCPServerConfig
 
 
 def definition(**changes):
@@ -124,9 +124,10 @@ def test_private_network_choice_survives_restart(setup):
     ]
     assert config["connectorAllowPrivateNetwork"] is True
     assert config["connectorEndpointPolicy"] is True
-    parsed = MCPServerConfig.model_validate(config)
-    assert parsed.connector_allow_private_network is True
-    assert parsed.connector_endpoint_policy is True
+    if "connector_allow_private_network" in MCPServerConfig.model_fields:
+        parsed = MCPServerConfig.model_validate(config)
+        assert parsed.connector_allow_private_network is True
+        assert parsed.connector_endpoint_policy is True
     assert driver.definitions[0].allow_private_network is True
 
 

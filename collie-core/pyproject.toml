@@ -23,6 +23,7 @@ license-files = [
 ]
 
 dependencies = [
+    "nanobot-ai==0.5.1",
     "anthropic>=0.45.0,<1.0.0",
     "pydantic>=2.12.0,<3.0.0",
     "pydantic-settings>=2.12.0,<3.0.0",
@@ -53,7 +54,8 @@ dependencies = [
     "python-telegram-bot>=22.6,<23.0",
     "python-dateutil>=2.8.0,<3.0.0",
     "moonshine-voice==0.0.73",
-    "playwright>=1.64.1,<2.0.0",
+    "playwright==1.64.1",
+    "cua-driver==0.37.0; sys_platform == 'win32'",
 ]
 
 [project.urls]
@@ -92,49 +94,20 @@ dev = [
 # Collie is launched by the Electron shell as a managed subprocess.
 # No CLI entry points.
 
-# Third-party tool plugins register here.  Built-in tools are discovered
-# automatically via pkgutil scanning in ToolLoader.discover().
-# [project.entry-points."nanobot.tools"]
-# my_plugin = "my_package.plugins:MyTool"
+# Desktop registrations are explicit and governed by collie_core.engine.
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.metadata]
-allow-direct-references = true
-
 [tool.hatch.build.hooks.custom]
-# Implementation lives in the conventional `hatch_build.py` at the repo root.
-
-[tool.hatch.build]
-include = [
-    "nanobot/**/*.py",
-    "collie_core/**/*.py",
-    "collie_core/**/*.png",
-    "collie_core/**/*.webp",
-    "nanobot/templates/**/*.md",
-    "nanobot/skills/**/*.md",
-    "nanobot/skills/**/*.sh",
-    "nanobot/web/dist/**/*",
-]
-# nanobot/web/dist/ is produced by `cd webui && bun run build` and is
-# git-ignored. List it as an artifact so hatch ships it in both wheel and
-# sdist even though VCS does not track it.
-artifacts = [
-    "nanobot/web/dist/**/*",
-]
 
 [tool.hatch.build.targets.wheel]
-packages = ["nanobot", "collie_core"]
-
-[tool.hatch.build.targets.wheel.sources]
-"nanobot" = "nanobot"
+packages = ["collie_core"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "nanobot/",
-    "nanobot/web/dist/",
+    "collie_core/",
     "hatch_build.py",
     "README.md",
     "LICENSE",
@@ -150,24 +123,15 @@ target-version = "py311"
 select = ["E", "F", "I", "N", "W", "B", "UP", "SIM", "RET"]
 ignore = ["E501"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["collie_core"]
+known-third-party = ["nanobot"]
+
 [tool.ruff.lint.per-file-ignores]
-# Vendored upstream engine (HKUDS/nanobot) — keep surgical, exempt from
-# Collie's stricter style rules. Same for the upstream nanobot test
-# suites; the Collie-owned suites (tests/collie, tests/tools) are fully
-# gated by B/UP/SIM/RET.
-"nanobot/**" = ["B", "UP", "SIM", "RET"]
-"tests/agent/**" = ["B", "UP", "SIM", "RET"]
+# Legacy upstream test suites retain their original style.
 "tests/bus/**" = ["B", "UP", "SIM", "RET"]
-"tests/channels/**" = ["B", "UP", "SIM", "RET"]
-"tests/config/**" = ["B", "UP", "SIM", "RET"]
 "tests/cron/**" = ["B", "UP", "SIM", "RET"]
-"tests/gateway/**" = ["B", "UP", "SIM", "RET"]
 "tests/pairing/**" = ["B", "UP", "SIM", "RET"]
-"tests/providers/**" = ["B", "UP", "SIM", "RET"]
-"tests/security/**" = ["B", "UP", "SIM", "RET"]
-"tests/session/**" = ["B", "UP", "SIM", "RET"]
-"tests/triggers/**" = ["B", "UP", "SIM", "RET"]
-"tests/utils/**" = ["B", "UP", "SIM", "RET"]
 "tests/*.py" = ["B", "UP", "SIM", "RET"]
 
 [tool.pytest.ini_options]
@@ -180,23 +144,10 @@ timeout = 120
 timeout_method = "thread"
 
 [tool.coverage.run]
-source = ["nanobot", "collie_core"]
-omit = [
-    "tests/*",
-    "**/tests/*",
-    # Vendored legacy nanobot web UI (adapted fork code the Collie team does
-    # not maintain; 0% covered and it drags the combined number down ~6pts).
-    # Excluded so the gate measures the engine + Collie-owned code that the
-    # team actually writes.
-    "nanobot/webui/*",
-]
+source = ["collie_core"]
+omit = ["tests/*"]
 
 [tool.coverage.report]
-# Measured 2026-08-08 on main (Linux baseline, pet tests ignored): 44.45%
-# with nanobot/webui excluded (~38.7% with it). The previous "~73%" note was
-# stale — the vendored web UI had grown untracked. 42 leaves headroom for CI
-# variance while still catching large untested additions; raise the floor as
-# engine coverage grows.
 fail_under = 42
 exclude_lines = [
     "pragma: no cover",

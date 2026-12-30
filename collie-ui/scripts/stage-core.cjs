@@ -5,12 +5,24 @@ const {
   filterPortableSitePackage,
   findPortabilityLeaks
 } = require('./packaging-portability.cjs')
+const { isWindowsDevelopmentFile } = require('./windows-python-size.cjs')
 
 const uiRoot = resolve(__dirname, '..')
 const repositoryRoot = resolve(uiRoot, '..')
 const coreRoot = resolve(uiRoot, '..', 'collie-core')
-const stageRoot = resolve(uiRoot, '.electron-bundle', 'collie-core')
+const localNext = process.argv.includes('--next') || process.env.COLLIE_NEXT_VENV === '1'
+const localRelease = process.env.COLLIE_NEXT_VENV === 'release'
+const venv = localRelease ? join(repositoryRoot, '.venv-next', 'release') :
+  localNext ? join(repositoryRoot, '.venv-next') : join(coreRoot, '.venv')
 const stageParent = resolve(uiRoot, '.electron-bundle')
+const stageRoot = join(stageParent, 'collie-core')
+const verifier = join(repositoryRoot, 'tools', 'build_upstream.py')
+if (isSymbolicLink(stageParent)) fail('Refusing a linked staging directory.')
+const home = join(repositoryRoot, '.pytest-tmp', `stage-next-${process.pid}`)
+Object.assign(process.env, { COLLIE_HOME: home, HOME: home, USERPROFILE: home })
+delete process.env.PYTHONPATH
+delete process.env.PYTHONHOME
+process.env.PYTHONNOUSERSITE = '1'
 
 function fail(message) {
   console.error(`[stage-core] ${message}`)
@@ -22,7 +34,14 @@ function safeResetStage() {
   if (!rel || rel.startsWith(`..${sep}`) || rel === '..') {
     fail(`Refusing to reset staging path outside the UI repository: ${stageRoot}`)
   }
-  rmSync(stageRoot, { recursive: true, force: true })
+  if (existsSync(stageRoot)) {
+    if (lstatSync(stageRoot).isSymbolicLink()) fail('Refusing to clear a linked staging root.')
+    // Preserve the directory itself: Windows test hosts can retain its cwd
+    // handle. Every entry still has to be removed, so stale payloads fail closed.
+    for (const entry of readdirSync(stageRoot)) {
+      rmSync(join(stageRoot, entry), { recursive: true, force: true })
+    }
+  }
   mkdirSync(stageRoot, { recursive: true })
 }
 
@@ -30,7 +49,7 @@ function pythonHomeFromVenv() {
   const configured = process.env.COLLIE_PYTHON_HOME
   if (configured) return resolve(configured)
 
-  const configPath = join(coreRoot, '.venv', 'pyvenv.cfg')
+  const configPath = join(venv, 'pyvenv.cfg')
   if (!existsSync(configPath)) {
     fail(`Missing ${configPath}. Set COLLIE_PYTHON_HOME to a full Python 3.12 installation.`)
   }
@@ -81,22 +100,16 @@ function stageSource() {
     return statSync(join(coreRoot, 'collie_core', rel)).isDirectory() ||
       /\.(py|png|webp|json|md)$/i.test(rel)
   })
-  copyTree(join(coreRoot, 'nanobot'), join(stageRoot, 'nanobot'), (rel) => {
-    if (!rel) return true
-    if (isCacheOrBytecode(rel)) return false
-    const normalized = rel.replaceAll('\\', '/')
-    return statSync(join(coreRoot, 'nanobot', rel)).isDirectory() ||
-      normalized.startsWith('templates/') ||
-      normalized.startsWith('skills/') ||
-      /\.(py|json|md)$/i.test(normalized)
-  })
-  cpSync(join(coreRoot, 'pyproject.toml'), join(stageRoot, 'pyproject.toml'))
+  cpSync(join(repositoryRoot, 'tools', 'nanobot-candidate.txt'), join(stageRoot, 'nanobot-candidate.txt'))
+  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+    cpSync(join(coreRoot, file), join(stageRoot, file))
+  }
 }
 
 function venvSitePackages() {
-  const windows = join(coreRoot, '.venv', 'Lib', 'site-packages')
+  const windows = join(venv, 'Lib', 'site-packages')
   if (existsSync(windows)) return windows
-  const unixLib = join(coreRoot, '.venv', 'lib')
+  const unixLib = join(venv, 'lib')
   if (existsSync(unixLib)) {
     for (const entry of readdirSync(unixLib, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^python3\.\d+$/.test(entry.name)) continue
@@ -104,7 +117,7 @@ function venvSitePackages() {
       if (existsSync(candidate)) return candidate
     }
   }
-  fail(`venv site-packages not found under ${coreRoot}/.venv`)
+  fail(`venv site-packages not found under ${venv}`)
 }
 
 function stagePythonWindows(pythonHome) {
@@ -139,7 +152,7 @@ function stagePythonWindows(pythonHome) {
         normalized === 'site-packages' ||
         normalized.startsWith('site-packages/')
       )) return false
-      return !isCacheOrBytecode(normalized)
+      return !isCacheOrBytecode(normalized) && !isWindowsDevelopmentFile(directory, normalized)
     })
   }
 
@@ -267,25 +280,18 @@ function stageMcpRuntime() {
 }
 
 function stageMcpRuntimeWindows() {
-  const sourceNode = nodeExecutable()
-  if (!existsSync(sourceNode)) {
-    fail(`Node runtime not found at ${sourceNode}. Set COLLIE_NODE_EXE correctly.`)
+  // The pinned Playwright wheel supplies Node and its LICENSE. The packaged
+  // probe below checks the Windows executable before using it over stdio.
+  if (process.env.COLLIE_NODE_EXE) {
+    fail('Windows uses the reviewed Playwright Node runtime. Unset COLLIE_NODE_EXE.')
   }
-
   const runtimeRoot = join(stageParent, 'mcp-runtime')
   const rel = relative(uiRoot, runtimeRoot)
   if (!rel || rel.startsWith(`..${sep}`) || rel === '..') {
     fail(`Refusing to reset MCP staging path outside the UI repository: ${runtimeRoot}`)
   }
+  if (isSymbolicLink(runtimeRoot)) fail('Refusing a linked MCP staging directory.')
   rmSync(runtimeRoot, { recursive: true, force: true })
-  mkdirSync(join(runtimeRoot, 'node'), { recursive: true })
-  cpSync(sourceNode, join(runtimeRoot, 'node', 'node.exe'), { force: true })
-
-  const nodeLicense = join(dirname(sourceNode), 'LICENSE')
-  if (existsSync(nodeLicense)) {
-    cpSync(nodeLicense, join(runtimeRoot, 'node', 'LICENSE'), { force: true })
-  }
-
   copyTree(
     join(uiRoot, 'runtime', 'mcp-probe-server'),
     join(runtimeRoot, 'servers', 'mcp-probe-server')
@@ -327,8 +333,17 @@ function bundledPythonLauncher() {
     : join(stageRoot, 'python', 'bin', 'python3')
 }
 
+function verifyUpstream(python, ...args) {
+  const target = localRelease ? ['--release'] : localNext ? ['--next'] : []
+  const result = spawnSync(python, ['-I', '-B', verifier, ...target, ...args], {
+    stdio: 'inherit', windowsHide: true
+  })
+  if (result.status !== 0) fail('Upstream wheel verification failed.')
+}
+
 function verifyBundle() {
   const python = bundledPythonLauncher()
+  verifyUpstream(python, '--stage', stageRoot)
   const result = spawnSync(
     python,
     [
@@ -341,6 +356,10 @@ function verifyBundle() {
         'import pydantic',
         'from playwright.sync_api import sync_playwright',
         'from collie_core.browser import worker',
+        'import sys; from collie_core.computer.package_check import validate_artifacts; validate_artifacts() if sys.platform == "win32" else None',
+        'from collie_core.browser.inventory import inventory',
+        'import json; from pathlib import Path',
+        "Path('browser-runtime-inventory.json').write_text(json.dumps(inventory(), indent=2), encoding='utf-8')",
         "print('Collie bundled core imports OK')"
       ].join(';')
     ],
@@ -357,10 +376,20 @@ function verifyBundle() {
   process.stdout.write(result.stdout)
 }
 
+verifyUpstream(join(venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'))
 const pythonHome = pythonHomeFromVenv()
 safeResetStage()
 stageSource()
 stagePython(pythonHome)
+if (process.platform === 'win32') {
+  // The launcher uses -I -B. Precompile only Collie's own sources with the
+  // staged interpreter, preserving .py files and excluding build-machine paths.
+  const cache = spawnSync(bundledPythonLauncher(), [
+    '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'checked-hash',
+    '-s', '.', 'collie_core'
+  ], { cwd: stageRoot, stdio: 'inherit', windowsHide: true })
+  if (cache.status !== 0) fail('Unable to precompile the Windows core.')
+}
 const mcpRuntimeRoot = stageMcpRuntime()
 verifyBundle()
 const mcpProbe = spawnSync(
@@ -382,4 +411,4 @@ if (mcpProbe.status !== 0) {
 }
 process.stdout.write(mcpProbe.stdout)
 verifyPortableBundle()
-console.log(`[stage-core] Ready: ${stageRoot}`)
+console.log(`[stage-core] Staged upstream core: ${stageRoot}`)

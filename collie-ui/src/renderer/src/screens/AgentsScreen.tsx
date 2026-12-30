@@ -1,3 +1,5 @@
+import { useEngine } from '../lib/engine'
+import { supports } from '../../../shared/engine'
 import { ui } from "../lib/i18n"
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, Bot, Eye, History, Plus, Shapes, Sparkles, Trash2, Undo2, Zap, X } from 'lucide-react'
@@ -27,6 +29,7 @@ function agentCategory(agent: Pick<Subagent, 'name' | 'description'> | SubagentS
 }
 
 export default function AgentsScreen(): React.JSX.Element {
+  const hasSkills = supports(useEngine(), 'skills')
   const [agents, setAgents] = useState<Subagent[]>([])
   const [starters, setStarters] = useState<SubagentStarter[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -60,7 +63,7 @@ export default function AgentsScreen(): React.JSX.Element {
     try {
       const [data, skillData] = await Promise.all([
         collieClient.listSubagents(),
-        collieClient.listSkills().catch(() => ({ skills: [] }))
+        hasSkills ? collieClient.listSkills().catch(() => ({ skills: [] })) : { skills: [] }
       ])
       setAgents(data.subagents)
       setStarters(data.starters)
@@ -252,7 +255,7 @@ export default function AgentsScreen(): React.JSX.Element {
         </header>
         <div className="detail-scroll">
           <div className="detail-grid">
-            <section className="detail-card">
+            {hasSkills && <section className="detail-card">
               <div className="detail-card-heading">
                 <div>
                   <span className="detail-label">Capabilities</span>
@@ -271,7 +274,7 @@ export default function AgentsScreen(): React.JSX.Element {
                   </span>
                 ))}
               </div>
-            </section>
+            </section>}
             <section className="detail-card detail-card--wide">
               <div className="detail-card-heading">
                 <div>

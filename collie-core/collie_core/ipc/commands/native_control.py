@@ -14,14 +14,14 @@ class NativeControlCommands:
         if controller is None:
             raise ValueError("Native control is unavailable in this runtime.")
         operation = str(frame.get("operation") or "")
-        if operation == "discover":
-            return await controller.discover()
         conversation = str(frame.get("conversation_id") or "")
         row = self.db.get_conversation(conversation) if conversation else None
         if not row:
             raise ValueError("Choose an existing private desktop chat first.")
-        if self._session_target is not None and self._session_target(conversation)[1] != "desktop":
+        if self._session_target is None or self._session_target(conversation)[1] != "desktop":
             raise ValueError("Native control needs a private desktop chat.")
+        if operation == "discover":
+            return await controller.discover()
         if operation == "select":
             target = frame.get("target")
             if not isinstance(target, dict):

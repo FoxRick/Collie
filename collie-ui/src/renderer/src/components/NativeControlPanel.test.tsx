@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { commandCapability, parseEngineInfo, supports } from '../../../shared/engine'
 import NativeControlPanel from './NativeControlPanel'
 
 const client = vi.hoisted(() => ({ nativeControl: vi.fn() }))
@@ -31,4 +32,13 @@ it('clears selection after an unavailable editor and shows a readable error', as
   } finally {
     await act(async () => root.unmount())
   }
+})
+
+it('requires an explicitly advertised native editor capability', () => {
+  expect(commandCapability('native_control', {})).toBe('native_control')
+  expect(supports('legacy', 'native_control')).toBe(false)
+  expect(supports('waiting', 'native_control')).toBe(false)
+  const engine = { source: 'upstream', version: '0.5.1', capabilities: [] }
+  expect(supports(parseEngineInfo(engine)!, 'native_control')).toBe(false)
+  expect(supports(parseEngineInfo({ ...engine, capabilities: ['native_control'] })!, 'native_control')).toBe(true)
 })

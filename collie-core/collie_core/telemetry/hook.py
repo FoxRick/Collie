@@ -16,6 +16,16 @@ import time
 from typing import Any
 
 from collie_core.db import CollieDB, new_id
+from collie_core.engine.hooks import (
+    HAS_MODEL_REQUEST_HOOK,
+    AgentHook,
+    AgentHookContext,
+    AgentRunHookContext,
+    AgentTurnHookContext,
+    AgentTurnHookFactory,
+    ToolCallRequest,
+    TurnUsage,
+)
 from collie_core.permissions.classifier import classify_tool
 from collie_core.telemetry.prompt_hashes import (
     current_config_hash,
@@ -23,14 +33,6 @@ from collie_core.telemetry.prompt_hashes import (
     hash_system_prompt,
 )
 from collie_core.telemetry.recorder import RunRecorder
-from nanobot.agent.hook import (
-    AgentHook,
-    AgentHookContext,
-    AgentRunHookContext,
-    AgentTurnHookContext,
-)
-from nanobot.agent.turn_hooks import AgentTurnHookFactory
-from nanobot.providers.base import ToolCallRequest
 
 # Mirrors MemoryStore._INTERNAL_HISTORY_SESSION_PREFIXES (cron:, dream:)
 # plus Collie's routine key prefix.
@@ -41,6 +43,22 @@ _INTERNAL_TURN_KINDS = (
 )
 
 _KNOWN_TURN_KINDS = {"chat", "plan", "routine", "cron", "subagent", "automation"}
+_FETCH_REDACTED = "[web fetch details omitted]"
+
+
+class ChatUsage(AgentHook):
+    """Accumulate reported tokens for one personal chat, including continuation runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tokens = 0
+        self.incomplete = False
+
+    async def after_run(self, context: AgentRunHookContext) -> None:
+        usage = TurnUsage.read(context.usage)
+        self.tokens += max(0, usage.reported)
+        if usage.reported <= 0 or usage.estimated or context.error:
+            self.incomplete = True
 
 
 def turn_kind_for_session_key(session_key: str | None) -> str:
@@ -100,6 +118,7 @@ class TelemetryHook(AgentHook):
         self._no_action_turns = 0
         self._tool_ids: dict[str, str] = {}
         self._tool_starts: dict[str, float] = {}
+        self._has_web_fetch = False
 
     # -- run lifecycle ---------------------------------------------------------
 
@@ -148,8 +167,13 @@ class TelemetryHook(AgentHook):
 
     # -- tool lifecycle ----------------------------------------------------------
 
-    async def before_iteration(self, context: AgentHookContext) -> None:
+    async def before_model_request(self) -> None:
+        # Upstream can issue multiple requests within one iteration.
         self._model_calls += 1
+
+    async def before_iteration(self, context: AgentHookContext) -> None:
+        if not HAS_MODEL_REQUEST_HOOK:
+            self._model_calls += 1
 
     async def after_iteration(self, context: AgentHookContext) -> None:
         if not context.tool_calls and not context.final_content:
@@ -168,7 +192,7 @@ class TelemetryHook(AgentHook):
         self._tool_ids[tool_call.id] = tool_id
         self._tool_starts[tool_call.id] = time.monotonic()
         self._tool_count += 1
-        action, resource = self._classify(tool, tool_call, params)
+        action, resource, params = self._tool_metadata(tool, tool_call, params)
         self._recorder.start_tool(
             tool_id=tool_id,
             turn_id=self._turn_id,
@@ -196,7 +220,10 @@ class TelemetryHook(AgentHook):
         params: Any,
         error: Any,
     ) -> None:
-        await self._finish_tool(tool_call, status="error", error_message=str(error))
+        # Upstream wraps the authorized tool itself, so broker denials reach
+        # this hook instead of the fork-specific on_tool_blocked callback.
+        status = "denied" if getattr(error, "error_code", None) == "permission_denied" else "error"
+        await self._finish_tool(tool_call, status=status, error_message=str(error))
 
     async def on_tool_blocked(
         self,
@@ -211,7 +238,9 @@ class TelemetryHook(AgentHook):
         if self._turn_id is None:
             return
         self._tool_count += 1
-        action, resource = self._classify(tool, tool_call, params)
+        action, resource, params = self._tool_metadata(tool, tool_call, params)
+        if tool_call.name == "web_fetch":
+            reason = _FETCH_REDACTED
         self._recorder.blocked_tool(
             tool_id=new_id(),
             turn_id=self._turn_id,
@@ -225,16 +254,19 @@ class TelemetryHook(AgentHook):
 
     # -- internals -----------------------------------------------------------------
 
-    @staticmethod
-    def _classify(
-        tool: Any, tool_call: ToolCallRequest, params: Any
-    ) -> tuple[str | None, str | None]:
-        """Best-effort permission classification for action/resource columns."""
+    def _tool_metadata(
+        self, tool: Any, tool_call: ToolCallRequest, params: Any
+    ) -> tuple[str | None, str | None, Any]:
+        """Classify original arguments, then omit sensitive fields before enqueueing."""
         try:
             request = classify_tool(tool, tool_call.name, params or {})
-            return request.action, request.resource
+            action, resource = request.action, request.resource
         except Exception:
-            return None, None
+            action, resource = None, None
+        if tool_call.name == "web_fetch":
+            self._has_web_fetch = True
+            return action, None, _FETCH_REDACTED
+        return action, resource, params
 
     async def _finish_turn(
         self, context: AgentRunHookContext, *, forced_status: str | None = None
@@ -254,13 +286,15 @@ class TelemetryHook(AgentHook):
             # Incomplete terminal reasons: max_iterations, tool_error,
             # empty_final_response, ...
             status = "stopped"
-        usage = context.usage or {}
+        usage = TurnUsage.read(context.usage)
         self._recorder.finish_turn(
             turn_id=self._turn_id,
             status=status,
-            error_message=context.error,
-            tokens_in=int(usage.get("prompt_tokens") or 0),
-            tokens_out=int(usage.get("completion_tokens") or 0),
+            error_message=_FETCH_REDACTED
+            if self._has_web_fetch and context.error
+            else context.error,
+            tokens_in=usage.inputs,
+            tokens_out=usage.outputs,
             latency_ms=int((time.monotonic() - self._turn_started) * 1000),
             tool_count=self._tool_count,
             model_calls=self._model_calls,
@@ -279,6 +313,11 @@ class TelemetryHook(AgentHook):
         if tool_id is None:
             return
         started = self._tool_starts.pop(tool_call.id, time.monotonic())
+        # Redirects and diagnostics may echo signed URLs outside the original arguments.
+        if tool_call.name == "web_fetch":
+            result = _FETCH_REDACTED
+            if error_message:
+                error_message = _FETCH_REDACTED
         self._recorder.finish_tool(
             tool_id=tool_id,
             turn_id=self._turn_id or "",
@@ -296,10 +335,20 @@ def create_telemetry_hook_factory(db: CollieDB) -> AgentTurnHookFactory:
     recorder = RunRecorder.for_db(db)
 
     def factory(context: AgentTurnHookContext) -> AgentHook | None:
+        if context.ephemeral or (context.session_key or "").startswith(
+            ("ghost:", "shared-private:")
+        ):
+            return None
+        # The upstream direct-turn API carries host metadata as attributes.
+        attributes = getattr(context, "attributes", {})
+        metadata = dict(context.metadata)
+        for key in ("turn_kind", "permission_context"):
+            if key in attributes:
+                metadata[key] = attributes[key]
         return TelemetryHook(
             recorder,
             session_key=context.session_key,
-            metadata=context.metadata,
+            metadata=metadata,
         )
 
     return factory

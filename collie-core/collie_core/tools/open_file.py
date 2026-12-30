@@ -17,6 +17,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from collie_core.engine.tool_api import (
+    Tool,
+    ToolResult,
+    WorkspaceBoundaryError,
+    current_tool_workspace,
+    tool_parameters,
+)
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 
 # Reuse the same canonical scope + path-safety resolution as ``local_files``
@@ -27,9 +34,6 @@ from collie_core.tools.local_files import (
     _resolve_local_path,
     _scope_roots,
 )
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
-from nanobot.security.workspace_access import current_tool_workspace
-from nanobot.security.workspace_policy import WorkspaceBoundaryError
 
 __all__ = ["OpenFileTool"]
 

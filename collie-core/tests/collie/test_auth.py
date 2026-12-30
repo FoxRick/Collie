@@ -20,7 +20,7 @@ class FakeToken(SimpleNamespace):
 
 @pytest.fixture()
 def fake_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Point both providers' token storage at tmp files."""
+    """Point Codex token storage at a temporary file."""
 
     class _Storage:
         def __init__(self, name: str):
@@ -29,26 +29,24 @@ def fake_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         def get_token_path(self) -> Path:
             return self._path
 
+        def delete(self) -> None:
+            self._path.unlink(missing_ok=True)
+
     codex = _Storage("codex.json")
-    claude = _Storage("claude.json")
     monkeypatch.setattr(
         collie_auth,
         "_codex_provider_and_storage",
         lambda: (SimpleNamespace(token_filename="codex.json"), codex),
     )
-    monkeypatch.setattr(
-        collie_auth,
-        "_claude_provider_and_storage",
-        lambda: (SimpleNamespace(token_filename="claude.json"), claude),
-    )
-    return {"codex": codex, "claude": claude}
+    return {"codex": codex}
 
 
 def test_spec_aliases(fake_storage) -> None:
     assert collie_auth._spec("ChatGPT")[0] == "chatgpt"
     assert collie_auth._spec("openai_codex")[0] == "chatgpt"
-    assert collie_auth._spec("claude")[0] == "claude"
-    assert collie_auth._spec("anthropic")[0] == "claude"
+    for alias in ("claude", "anthropic", "claude_oauth"):
+        with pytest.raises(ValueError, match="Claude Console"):
+            collie_auth.OAuthLoginAttempt(alias)
     with pytest.raises(ValueError):
         collie_auth._spec("gemini")
 
@@ -85,8 +83,8 @@ def test_login_falls_back_to_oauth_flow(fake_storage, monkeypatch: pytest.Monkey
     monkeypatch.setattr(oauth_cli_kit, "get_token", fake_get_token)
     monkeypatch.setattr(collie_auth, "_login_oauth_cancellable", fake_interactive)
 
-    result = collie_auth.login_provider("claude")
-    assert result["provider"] == "claude"
+    result = collie_auth.login_provider("chatgpt")
+    assert result["provider"] == "chatgpt"
     assert result["signed_in"] is True
 
 
@@ -108,10 +106,10 @@ def test_login_failure_is_friendly(fake_storage, monkeypatch: pytest.MonkeyPatch
 
 
 def test_logout_removes_token_files(fake_storage) -> None:
-    path = fake_storage["claude"].get_token_path()
+    path = fake_storage["codex"].get_token_path()
     path.write_text("{}", encoding="utf-8")
-    result = collie_auth.logout_provider("claude")
-    assert result == {"provider": "claude", "signed_in": False}
+    result = collie_auth.logout_provider("chatgpt")
+    assert result == {"provider": "chatgpt", "signed_in": False}
     assert not path.exists()
 
 
@@ -126,18 +124,9 @@ def test_oauth_status(fake_storage, monkeypatch: pytest.MonkeyPatch) -> None:
     status = collie_auth.oauth_status("chatgpt")
     assert status == {"provider": "chatgpt", "signed_in": True, "account_id": "a-9"}
 
-    monkeypatch.setattr(oauth_cli_kit, "get_token", lambda **kwargs: None)
+    # A cached Claude token must never be used, even if the helper could read it.
     status = collie_auth.oauth_status("claude")
     assert status["signed_in"] is False
-
-
-def test_claude_oauth_provider_config() -> None:
-    from collie_core.providers.claude_oauth import ANTHROPIC_OAUTH_PROVIDER
-
-    assert ANTHROPIC_OAUTH_PROVIDER.authorize_url.startswith("https://console.anthropic.com/")
-    assert ANTHROPIC_OAUTH_PROVIDER.scope == "org:create_api_key user:profile"
-    assert ANTHROPIC_OAUTH_PROVIDER.redirect_uri == "http://localhost:54545/callback"
-    assert ANTHROPIC_OAUTH_PROVIDER.token_filename == "claude.json"
 
 
 def test_callback_server_derives_from_redirect_uri() -> None:
@@ -171,16 +160,12 @@ def test_callback_server_derives_from_redirect_uri() -> None:
         server.server_close()
 
 
-def test_oauth_authorize_url_params_per_provider(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Claude requests carry no Codex-only params; Codex requests keep them."""
+def test_codex_authorize_url_params(monkeypatch: pytest.MonkeyPatch) -> None:
     import webbrowser
 
     import oauth_cli_kit.flow as oauth_flow
 
     import collie_core.providers.callback_server as callback_server_mod
-    from collie_core.providers.claude_oauth import ANTHROPIC_OAUTH_PROVIDER
 
     opened: list[str] = []
     exchanged: list[str] = []
@@ -217,22 +202,13 @@ def test_oauth_authorize_url_params_per_provider(
     monkeypatch.setattr(callback_server_mod, "start_callback_server", fake_start)
     monkeypatch.setattr(oauth_flow, "_exchange_code_for_token_async", fake_exchange)
     monkeypatch.setattr(oauth_flow, "_should_open_browser", lambda: True)
-    monkeypatch.setattr(webbrowser, "open", opened.append)
 
-    token = collie_auth._login_oauth_cancellable(
-        ANTHROPIC_OAUTH_PROVIDER, Storage(), threading.Event()
-    )
-    assert token.access == "tok"
-    assert exchanged == ["srv-code"]
-    assert len(opened) == 1
-    claude_url = opened[0]
-    assert claude_url.startswith("https://console.anthropic.com/oauth/authorize?")
-    assert "redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback" in claude_url
-    assert "scope=org%3Acreate_api_key+user%3Aprofile" in claude_url
-    assert "codex_cli_simplified_flow" not in claude_url
-    assert "originator" not in claude_url
+    def open_browser(url: str) -> bool:
+        opened.append(url)
+        return True
 
-    opened.clear()
+    monkeypatch.setattr(webbrowser, "open", open_browser)
+
     from oauth_cli_kit.providers import OPENAI_CODEX_PROVIDER
 
     token = collie_auth._login_oauth_cancellable(
@@ -240,6 +216,7 @@ def test_oauth_authorize_url_params_per_provider(
     )
     assert token.access == "tok"
     assert len(opened) == 1
+    assert exchanged == ["srv-code"]
     codex_url = opened[0]
     assert codex_url.startswith("https://auth.openai.com/oauth/authorize?")
     assert "originator=nanobot" in codex_url
@@ -402,47 +379,8 @@ def test_cancelled_oauth_attempt_closes_callback_server(
     assert closed == ["shutdown", "close"]
 
 
-def test_claude_oauth_provider_defers_token_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    from collie_core.providers import claude_oauth
-
-    monkeypatch.setattr(
-        claude_oauth,
-        "_current_access_token",
-        lambda: pytest.fail("constructor must not load OAuth storage"),
-    )
-
-    provider = claude_oauth.ClaudeOAuthProvider()
-
-    assert provider._client is None
-
-
-async def test_claude_oauth_provider_builds_bearer_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from collie_core.providers import claude_oauth
-
-    monkeypatch.setattr(
-        claude_oauth,
-        "_current_access_token",
-        lambda: claude_oauth._AccessToken("tok-abc", 2_000_000_000),
-    )
-    provider = claude_oauth.ClaudeOAuthProvider(default_model="claude-sonnet-4-6")
-    assert await provider.refresh_auth()
-    assert provider.get_default_model() == "claude-sonnet-4-6"
-    assert provider.extra_headers["anthropic-beta"] == "oauth-2025-04-20"
-    assert provider._client.auth_token == "tok-abc"
-
-    provider._access_token_expires_at = 0
-    monkeypatch.setattr(
-        claude_oauth,
-        "_current_access_token",
-        lambda: claude_oauth._AccessToken("tok-refreshed", 2_000_000_000),
-    )
-    assert await provider.refresh_auth() is True
-    assert provider._client.auth_token == "tok-refreshed"
-
-
-def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLLIE_HOME", str(tmp_path / ".collie"))
     from collie_core.db import CollieDB
     from collie_core.runtime import CollieRuntime
@@ -452,28 +390,36 @@ def test_runtime_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert runtime._provider_override() is None
 
     runtime.db.set_setting("provider.auth", "claude-oauth")
-    from collie_core.providers import claude_oauth
+    with pytest.raises(ValueError, match="Claude Console"):
+        runtime._provider_override()
 
-    token_reads = 0
-
-    def load_token() -> claude_oauth._AccessToken:
-        nonlocal token_reads
-        token_reads += 1
-        return claude_oauth._AccessToken("tok", 2_000_000_000)
-
-    monkeypatch.setattr(
-        claude_oauth,
-        "_current_access_token",
-        load_token,
-    )
-    provider = runtime._provider_override()
-    assert type(provider).__name__ == "ClaudeOAuthProvider"
-    assert token_reads == 0
-
+    token = FakeToken(access="synthetic-test-token", account_id="test-account")
+    monkeypatch.setattr(collie_auth, "get_chatgpt_token", lambda: token)
     runtime.db.set_setting("provider.auth", "chatgpt-oauth")
     provider = runtime._provider_override()
-    assert type(provider).__name__ == "OpenAICodexProvider"
-    runtime.db.close()
+    from nanobot.providers import openai_codex_provider as codex
+
+    assert isinstance(provider, codex.OpenAICodexProvider)
+    calls = []
+
+    async def send(url, headers, body, **kwargs):
+        calls.append(headers)
+        if hasattr(codex, "ResponsesBackend"):
+            return codex.LLMResponse(content="verified")
+        return "verified", [], "stop", {}, None
+
+    monkeypatch.setattr(codex, "_request_codex", send)
+    monkeypatch.setattr(codex, "get_codex_token", lambda **kwargs: pytest.fail("CLI token read"))
+    try:
+        response = await provider.chat(messages=[{"role": "user", "content": "fixture"}])
+        assert response.content == "verified"
+        assert len(calls) == 1
+        assert calls[0]["Authorization"] == f"Bearer {token.access}"
+        assert calls[0]["chatgpt-account-id"] == token.account_id
+    finally:
+        if hasattr(provider, "aclose"):
+            await provider.aclose()
+        runtime.db.close()
 
 
 # -- B3: OAuth tokens encrypted at rest (DPAPI) ---------------------------------
@@ -810,3 +756,153 @@ async def test_clear_all_database_failure_skips_filesystem_deletion(
         assert legacy_token.exists()
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_desktop_oauth_refresh_restart_and_stream_cancel(fake_dpapi_store, monkeypatch):
+    """Exercise desktop provider resolution, the OAuth helper and live session owner offline."""
+    import socket
+    import time
+
+    from nanobot.providers import openai_codex_provider as codex
+    from nanobot.providers.base import LLMResponse, LLMUsage
+    from oauth_cli_kit import OAuthToken, flow
+
+    from collie_core.db import CollieDB
+    from collie_core.runtime import CollieRuntime
+
+    root = fake_dpapi_store
+    for name in ("HOME", "USERPROFILE", "COLLIE_HOME", "COLLIE_OAUTH_ROOT"):
+        monkeypatch.setenv(name, str(root))
+    monkeypatch.setattr(socket.socket, "connect", lambda *args: pytest.fail("external connection"))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    refreshed = OAuthToken("rotated", "new-refresh", int(time.time() * 1000) + 3600000, "fixture")
+    refreshes = []
+
+    def refresh(value, provider, proxy):
+        refreshes.append(value)
+        return refreshed
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    monkeypatch.setattr(codex, "get_codex_token", lambda **kw: pytest.fail("CLI credential"))
+    requests = []
+    deltas = []
+    streaming = asyncio.Event()
+
+    async def send(url, headers, body, **kwargs):
+        assert headers["Authorization"] == "Bearer rotated"
+        assert headers["chatgpt-account-id"] == "fixture"
+        requests.append(json.dumps(body))
+        if len(requests) == 2:
+            await kwargs["on_content_delta"]("partial")
+            streaming.set()
+            await asyncio.Event().wait()
+        answer = f"answer-{len(requests)}"
+        await kwargs["on_content_delta"](answer)
+        return LLMResponse(content=answer, usage=LLMUsage.reported(input_tokens=7, output_tokens=4))
+
+    async def stream(delta):
+        deltas.append(delta)
+
+    monkeypatch.setattr(codex, "_request_codex", send)
+    for step in (1, 2):
+        db = CollieDB(root / "collie.db")
+        if step == 1:
+            db.configure_provider_candidate_record(
+                "desktop-oauth",
+                name="ChatGPT",
+                auth_type="chatgpt-oauth",
+                model=collie_auth.CODEX_DEFAULT_MODEL,
+                runtime_name="openai_codex",
+                protocol="openai",
+                api_base=None,
+                secret_name="openai_codex",
+            )
+        runtime = CollieRuntime(db=db, port=0)
+
+        async def chat(text):
+            return await runtime._chat(
+                text, conversation_id="refresh-fixture", on_stream=stream, on_progress=None
+            )
+
+        try:
+            assert (await runtime._configure())["configured"]
+            if step == 1:
+                assert (await chat("initial-marker")).content == "answer-1"
+                assert storage.load() == refreshed
+                task = asyncio.create_task(chat("cancel-marker"))
+                await asyncio.wait_for(streaming.wait(), 10)
+                key = runtime._desktop_session_key("refresh-fixture")
+                assert await runtime.loop.cancel_session(key) == 1
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not runtime.loop.desktop_admission.tasks(key)
+            else:
+                assert (await chat("next-marker")).content == "answer-3"
+                assert "initial-marker" in requests[-1] and "answer-1" in requests[-1]
+                assert "partial" not in requests[-1]
+            assert db.usage_this_month("desktop-oauth") == {"messages": step, "tokens": 11 * step}
+        finally:
+            await runtime._shutdown_loop()
+            db.close()
+    assert refreshes == ["old-refresh"]
+    assert deltas == ["answer-1", "partial", "answer-3"]
+
+
+async def test_late_refresh_cannot_restore_signed_out_account(fake_dpapi_store, monkeypatch):
+    from oauth_cli_kit import OAuthToken, flow
+
+    monkeypatch.setenv("COLLIE_OAUTH_ROOT", str(fake_dpapi_store))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    started, release = threading.Event(), threading.Event()
+
+    def refresh(*args):
+        started.set()
+        assert release.wait(5)
+        return OAuthToken("late", "late-refresh", 9999999999999, "fixture")
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    task = asyncio.create_task(asyncio.to_thread(collie_auth.oauth_status, "chatgpt"))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        collie_auth.logout_provider("chatgpt")
+    finally:
+        release.set()
+    assert not (await task)["signed_in"]
+    assert storage.load() is None
+
+
+async def test_status_and_chat_share_one_oauth_rotation(fake_dpapi_store, monkeypatch):
+    from oauth_cli_kit import OAuthToken, flow
+
+    monkeypatch.setenv("COLLIE_OAUTH_ROOT", str(fake_dpapi_store))
+    _, storage = collie_auth._codex_provider_and_storage()
+    storage.save(OAuthToken("expired", "old-refresh", 1, "fixture"))
+    refreshed = OAuthToken("current", "rotated", 9999999999999, "fixture")
+    started, release, chat_started = threading.Event(), threading.Event(), threading.Event()
+    refreshes = []
+
+    def refresh(value, *_args):
+        refreshes.append(value)
+        started.set()
+        assert release.wait(5)
+        return refreshed
+
+    def chat():
+        chat_started.set()
+        return collie_auth.get_chatgpt_token()
+
+    monkeypatch.setattr(flow, "_refresh_token", refresh)
+    status = asyncio.create_task(asyncio.to_thread(collie_auth.oauth_status, "chatgpt"))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        token = asyncio.create_task(asyncio.to_thread(chat))
+        assert await asyncio.to_thread(chat_started.wait, 5)
+    finally:
+        release.set()
+    assert (await status)["signed_in"]
+    assert await token == refreshed
+    assert storage.load() == refreshed
+    assert refreshes == ["old-refresh"]

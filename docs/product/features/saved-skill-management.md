@@ -1,5 +1,13 @@
 # Saved skill management
 
+After a completed checklist or plan in personal chat, **Save as skill**
+appears above an empty composer for six seconds. Hover or keyboard focus
+keeps it available. Selecting it prepares an editable `/create-skill`
+request that asks for reusable steps with private details omitted. The
+shortcut copies no task text or attachments. The user sends the request
+in the existing conversation and reviews the proposed skill before approval.
+Temporary and shared chats do not offer this action.
+
 The Skills screen supports editing saved instructions, enable/disable,
 recoverable deletion of custom skills, restoration of deleted bundles, and
 restoration of instructions from before a recorded edit. Creation continues

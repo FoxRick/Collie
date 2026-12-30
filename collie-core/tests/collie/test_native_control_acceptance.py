@@ -1,15 +1,19 @@
 """One narrow public-interface acceptance gate; no real desktop writes."""
 
 import asyncio
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from collie_core.db import CollieDB
 from collie_core.native_control import NativeControl
 from collie_core.permissions.broker import ApprovalBroker, PermissionDeniedError
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import ExecutionContext
+from collie_core.runtime import CollieRuntime
 from collie_core.tools.native_control import NativeControlTool
 
 
@@ -39,6 +43,55 @@ class ControlledEditor:
 
 
 class NativeControlAcceptance(unittest.IsolatedAsyncioTestCase):
+    async def test_runtime_requires_windows_and_explicit_opt_in(self):
+        from collie_core.tools import native_control
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, COLLIE_HOME=folder, COLLIE_PREVIEW_ROOT=folder),
+            patch.object(native_control, "_controller", None),
+        ):
+            for flag in ("1", "0", ""):
+                os.environ["COLLIE_EXPERIMENTAL_NATIVE_CONTROL"] = flag
+                runtime = CollieRuntime(port=0, db=CollieDB(Path(folder) / "fixture.db"))
+                try:
+                    enabled = sys.platform == "win32" and flag == "1"
+                    self.assertEqual(NativeControlTool.enabled(None), enabled)
+                    self.assertEqual(runtime.ipc.native_control is not None, enabled)
+                    runtime.ipc._send = AsyncMock()
+                    if not enabled:
+                        await runtime.ipc._handle_frame(
+                            None, '{"type":"native_control","operation":"discover"}'
+                        )
+                        self.assertEqual(
+                            runtime.ipc._send.call_args.args[1]["message"],
+                            "unknown command: native_control",
+                        )
+                    else:
+                        with self.assertRaisesRegex(ValueError, "existing private desktop chat"):
+                            await runtime.ipc._cmd_native_control(None, {"operation": "discover"})
+                finally:
+                    runtime.collaboration.close()
+                    runtime.db.close()
+
+    async def test_late_selection_cannot_reactivate_after_stop(self):
+        editor = ControlledEditor()
+        service = NativeControl(None, editor)
+        ready = asyncio.Event()
+
+        async def delayed_discovery():
+            ready.set()
+            await asyncio.sleep(0)
+            return {"windows": [editor.window]}
+
+        service.discover = delayed_discovery
+        pending = asyncio.create_task(service.select("chat", editor.window, "unsaved_editor"))
+        await ready.wait()
+        service.stop_all()
+        with self.assertRaisesRegex(ValueError, "window changed"):
+            await pending
+        self.assertFalse(service.selections)
+
     async def test_selected_editor_approval_fencing_and_recovery(self):
         with tempfile.TemporaryDirectory() as folder:
             db = CollieDB(Path(folder) / "acceptance.db")

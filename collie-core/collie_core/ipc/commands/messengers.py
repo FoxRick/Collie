@@ -60,7 +60,7 @@ class MessengerCommands:
         return {"saved": True}
 
     async def _cmd_revoke_messenger_sender(self, connection: ServerConnection, frame: dict) -> dict:
-        from nanobot.pairing import revoke
+        from collie_core.engine.services import revoke
 
         name = str(frame.get("messenger") or "").lower()
         sender_id = str(frame.get("sender_id") or "")

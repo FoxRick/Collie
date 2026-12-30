@@ -12,9 +12,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from nanobot.security.network import (
+from collie_core.engine.connectors import (
     env_proxy_applies_to_url,
+    filter_progress,
     httpx_env_proxy_mounts,
+    normalize_tool_name,
 )
 
 DEFAULT_PROTOCOL_TIMEOUT = 30.0
@@ -188,8 +190,6 @@ async def remote_mcp_session(
     from mcp.client.sse import sse_client
     from mcp.client.streamable_http import streamable_http_client
 
-    from nanobot.agent.tools.mcp import _filter_malformed_mcp_progress_notifications
-
     validate_remote_endpoint(endpoint, allow_private_network=allow_private_network)
     if headers or auth:
         _require_secure_authenticated_url(endpoint)
@@ -227,7 +227,7 @@ async def remote_mcp_session(
             auth=auth,
         )
         async with context as (read, write):
-            filtered = _filter_malformed_mcp_progress_notifications(read, server_name)
+            filtered = filter_progress(read, server_name)
             async with ClientSession(filtered, write) as session:
                 await asyncio.wait_for(session.initialize(), timeout=timeout)
                 yield session
@@ -246,7 +246,7 @@ async def remote_mcp_session(
         ) as client,
         streamable_http_client(endpoint, http_client=client) as (read, write, _),
     ):
-        filtered = _filter_malformed_mcp_progress_notifications(read, server_name)
+        filtered = filter_progress(read, server_name)
         async with ClientSession(filtered, write) as session:
             await asyncio.wait_for(session.initialize(), timeout=timeout)
             yield session
@@ -284,9 +284,7 @@ async def discover_all_tools(
                 input_schema = getattr(tool, "input_schema", None)
             if not isinstance(input_schema, Mapping):
                 raise ValueError(f"Remote MCP tool {name!r} has a malformed input schema.")
-            from nanobot.agent.tools.mcp import _sanitize_mcp_tool_name
-
-            normalized_name = _sanitize_mcp_tool_name(f"mcp_remote_{name}")
+            normalized_name = normalize_tool_name(f"mcp_remote_{name}")
             if normalized_name in seen_normalized_names:
                 raise ValueError(f"Remote MCP tool names collide after normalization: {name}")
             seen_names.add(name)

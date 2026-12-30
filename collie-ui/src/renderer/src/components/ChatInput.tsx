@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   ArrowUp,
   Check,
@@ -238,6 +238,11 @@ export async function buildImagePreviews(
 }
 
 interface Props {
+  text: string
+  setText: Dispatch<SetStateAction<string>>
+  attachments: AttachmentDraft[]
+  setAttachments: Dispatch<SetStateAction<AttachmentDraft[]>>
+  sendDisabled?: boolean
   onSend: (text: string, attachments: AttachmentDraft[]) => Promise<boolean>
   onStop: () => void
   busy: boolean
@@ -268,6 +273,11 @@ interface Props {
 }
 
 export default function ChatInput({
+  text,
+  setText,
+  attachments,
+  setAttachments,
+  sendDisabled,
   onSend,
   onStop,
   busy,
@@ -295,8 +305,6 @@ export default function ChatInput({
   taskProgress,
   autofocus = false
 }: Props): React.JSX.Element {
-  const [text, setText] = useState('')
-  const [attachments, setAttachments] = useState<AttachmentDraft[]>([])
   const [attachmentError, setAttachmentError] = useState('')
   const [openMenu, setOpenMenu] = useState<'model' | 'files' | 'approvals' | null>(null)
   const [voiceState, setVoiceState] = useState<DictationState>('idle')
@@ -364,7 +372,7 @@ export default function ChatInput({
     setCommandIndex(0)
     onTypingChangeRef.current?.(true)
     requestAnimationFrame(() => textareaRef.current?.focus())
-  }, [])
+  }, [setText])
 
   useEffect(() => {
     if (!autofocus) return
@@ -441,7 +449,7 @@ export default function ChatInput({
     if (submittingRef.current) return
     dictationRef.current?.cancel()
     const trimmed = text.trim()
-    if (!trimmed && attachments.length === 0) return
+    if (sendDisabled || (!trimmed && attachments.length === 0)) return
     if (steering && attachments.length > 0) {
       // Mid-turn steering cannot carry files — never drop them silently.
       setAttachmentError(
@@ -459,8 +467,8 @@ export default function ChatInput({
       submittingRef.current = false
     }
     if (!accepted) return
+    setText((current) => (current === submittedText ? '' : current))
     if (textRef.current === submittedText) {
-      setText('')
       onTypingChange?.(false)
     }
     const submittedIdentities = new Set(submittedAttachments)
@@ -527,7 +535,7 @@ export default function ChatInput({
       })
       return true
     },
-    []
+    [setAttachments]
   )
 
   const readClipboardBlob = (blob: Blob): Promise<AttachmentDraft> =>
@@ -740,7 +748,7 @@ export default function ChatInput({
         <button
           type="button"
           onClick={() => void submit()}
-          disabled={!text.trim() && attachments.length === 0}
+          disabled={sendDisabled || (!text.trim() && attachments.length === 0)}
           title={steering ? 'Add instructions to this task' : t('chat.send')}
           aria-label={steering ? 'Add instructions to this task' : t('chat.send')}
           className="composer-send shrink-0 transition disabled:opacity-35"

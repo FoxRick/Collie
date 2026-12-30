@@ -8,10 +8,10 @@ from typing import Any
 
 import yaml
 
+from collie_core.engine.memory import SkillsLoader
+from collie_core.engine.tool_api import Tool, ToolResult, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.subagents.loader import get_subagent_loader
-from nanobot.agent.skills import SkillsLoader
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
 
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _MAX_INSTRUCTIONS = 16_000

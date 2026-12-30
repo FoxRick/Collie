@@ -113,10 +113,26 @@ class ApprovalBroker:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[str] = loop.create_future()
         self._pending[request_id] = future
-        if self.broadcaster:
-            await self.broadcaster({"type": "approval_requested", "approval": row})
         try:
+            if self.broadcaster:
+                try:
+                    await self.broadcaster({"type": "approval_requested", "approval": row})
+                except Exception:
+                    # No live waiter will remain to consume a later approval.
+                    if any(r["id"] == request_id for r in self.db.list_pending_approvals()):
+                        self.db.resolve_approval_request(request_id, "cancelled")
+                    raise PermissionDeniedError(
+                        "I couldn't deliver the approval request."
+                    ) from None
             resolution = await asyncio.wait_for(future, self.timeout_seconds)
+        except asyncio.CancelledError:
+            # Conversation cancellation may already have resolved this request.
+            # Never resolve twice or replace task cancellation with a database error.
+            if any(row["id"] == request_id for row in self.db.list_pending_approvals()):
+                resolved = self.db.resolve_approval_request(request_id, "cancelled")
+                if self.broadcaster:
+                    await self.broadcaster({"type": "approval_resolved", "approval": resolved})
+            raise
         except TimeoutError as exc:
             self.db.resolve_approval_request(request_id, "timeout")
             raise PermissionDeniedError("Approval timed out; the action was not run.") from exc
@@ -127,6 +143,14 @@ class ApprovalBroker:
         if self.context_validator is not None and not self.context_validator(context):
             raise PermissionDeniedError("This shared run is no longer authorized on this device.")
         await self._enforce_plan_change(context, request)
+
+        # Waiting for the user can span scope changes and new deny rules.
+        # An approval applies only to the operation originally displayed.
+        if classify_tool(tool, str(tool_call.name), params) != request:
+            raise PermissionDeniedError("The action changed during approval. Please try again.")
+        current = self.evaluator.evaluate(context, request)
+        if current.effect == Effect.DENY:
+            raise PermissionDeniedError(current.reason)
 
     async def resolve(
         self,

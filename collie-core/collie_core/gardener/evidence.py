@@ -57,13 +57,27 @@ def _since(days: int = 14) -> str:
     return (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
 
 
+def _personal_turns(db: Any, limit: int) -> list[dict[str, Any]]:
+    from collie_core.memory.eligibility import eligible_chat
+
+    return [
+        turn
+        for turn in db.list_turn_events(limit=limit)
+        if turn.get("turn_kind") == "chat"
+        and eligible_chat(db, turn.get("conversation_id"), turn.get("session_key"))
+    ]
+
+
 def recent_failures(
     db: Any, since: str | None = None, min_count: int = _MIN_FAILURE_COUNT
 ) -> list[dict[str, Any]]:
     """Per-tool failure counts with sample messages, most failing first."""
+    allowed = {t["id"] for t in _personal_turns(db, limit=500)}
     events = db.list_tool_events(limit=500)
     buckets: dict[str, list[dict[str, Any]]] = {}
     for event in events:
+        if event.get("turn_id") not in allowed:
+            continue
         started = str(event.get("started_at") or "")
         if since and started and started < since:
             continue
@@ -104,7 +118,7 @@ def repeated_workflows(
     A workflow is the ordered list of tool names in one turn (collapsed
     repeats). Sequences shorter than ``_MIN_WORKFLOW_LEN`` are ignored.
     """
-    turns = db.list_turn_events(limit=200)
+    turns = _personal_turns(db, limit=200)
     sequences: dict[tuple[str, ...], int] = {}
     for turn in turns:
         started = str(turn.get("started_at") or "")
@@ -132,7 +146,7 @@ def repeated_workflows(
 
 def user_stops(db: Any, since: str | None = None) -> list[dict[str, Any]]:
     """Turns the user stopped or that never completed (friction signals)."""
-    turns = db.list_turn_events(limit=200)
+    turns = _personal_turns(db, limit=200)
     stopped: list[dict[str, Any]] = []
     for turn in turns:
         started = str(turn.get("started_at") or "")

@@ -45,6 +45,7 @@ from collie_core.versions import VersionStore
 @pytest.fixture()
 def db(tmp_path: Path) -> CollieDB:
     d = CollieDB(tmp_path / "collie.db")
+    d.create_conversation(conv_id="conv-1")
     yield d
     d.close()
 
@@ -68,6 +69,7 @@ def _seed_turn(db: CollieDB, turn_id: str, status: str = "ok", **extra: Any) -> 
     db.record_turn_event(
         turn_id=turn_id,
         conversation_id=extra.pop("conversation_id", "conv-1"),
+        session_key=extra.pop("session_key", "collie:conv-1"),
         turn_kind="chat",
         status=status,
         started_at=started_at,
@@ -335,7 +337,13 @@ async def test_propose_returns_validated_suggestions(workspace: Path, db: Collie
     assert len(valid) == 2
     spec = loop.subagents.runner.specs[0]
     assert spec.max_iterations == 1
-    assert spec.execution_posture == "read_only"
+    assert spec.finalize_on_max_iterations is False
+    assert spec.checkpoint_callback is None
+    if hasattr(spec, "execution_posture"):
+        assert spec.execution_posture == "read_only"
+    else:
+        with pytest.raises(ValueError, match="single-turn budget"):
+            await spec.consolidate_history([])
     assert not spec.tools.get_definitions()
     assert spec.session_key.startswith("gardener:")
     assert rejected == []
@@ -565,3 +573,25 @@ async def test_ipc_run_gardener_and_apply(db: CollieDB, workspace: Path) -> None
                 }
             },
         )
+
+
+def test_gardener_excludes_private_or_unowned_evidence(db: CollieDB) -> None:
+    db.create_conversation(conv_id="private")
+    db.set_setting("cross_session.private.private", True)
+    for cid in ("private", "shared-chat", "temp-chat", "missing", "conv-1"):
+        if cid in ("shared-chat", "temp-chat"):
+            db.create_conversation(conv_id=cid)
+        for i in range(3):
+            tid = f"{cid}-{i}"
+            _seed_turn(
+                db,
+                tid,
+                status="stopped",
+                conversation_id=cid,
+                session_key="routine:unowned" if cid == "conv-1" else f"collie:{cid}",
+            )
+            for tool in ("search", "fetch"):
+                _seed_tool(db, tid + tool, tid, tool, status="error", error_message="excluded")
+    assert not recent_failures(db)
+    assert not user_stops(db)
+    assert not repeated_workflows(db)

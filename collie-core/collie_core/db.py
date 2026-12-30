@@ -657,6 +657,19 @@ ALTER TABLE automations ADD COLUMN shared_delivery_event_id TEXT;
 ALTER TABLE automations ADD COLUMN shared_delivery_error TEXT;
 """
 
+# Daily rows from older versions have no hour or local timezone. Preserve
+# them as-is and keep new writes disjoint so no backfill or subtraction is needed.
+_SCHEMA_V18 = """
+CREATE TABLE usage_hourly (
+    hour_start INTEGER NOT NULL,
+    provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    message_count INTEGER NOT NULL,
+    token_count INTEGER NOT NULL,
+    incomplete INTEGER NOT NULL,
+    PRIMARY KEY (hour_start, provider_id)
+);
+"""
+
 # Ordered migrations: index 0 == schema version 1, etc.
 _MIGRATIONS: list[str] = [
     _SCHEMA_V1,
@@ -676,6 +689,7 @@ _MIGRATIONS: list[str] = [
     _SCHEMA_V15,
     _SCHEMA_V16,
     _SCHEMA_V17,
+    _SCHEMA_V18,
 ]
 
 
@@ -2140,6 +2154,7 @@ class CollieDB(
                 "connector_definitions",
                 "subagents",
                 "usage",
+                "usage_hourly",
                 "providers",
                 "settings",
             ]

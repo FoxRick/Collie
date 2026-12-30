@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChevronDown, ChevronUp, Key, Search, ShieldCheck, Sparkles } from 'lucide-react'
 import { collieClient, type CatalogueProvider } from '../lib/ipc'
 import {
@@ -17,12 +17,14 @@ const OLLAMA_BASE_URL = 'http://localhost:11434/v1'
 interface Props {
   onDone: () => void
   onCancel?: () => void
+  accountAction?: ReactNode
 }
 
 export const configureWelcomeApiKey = configureApiKeyProvider
 
 /** Turn bare URLs inside error copy into real links (warm copy, clickable help). */
 function linkify(text: string): React.ReactNode[] {
+  if (window.account?.authenticatedPilot) return [text]
   const parts = text.split(/(https?:\/\/[^\s]+)/g)
   return parts.map((part, index) =>
     /^https?:\/\//.test(part) ? (
@@ -63,8 +65,8 @@ function secureStorageFix(platform: string | null | undefined): string {
   }
 }
 
-export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.Element {
-  const [busyOAuth, setBusyOAuth] = useState<string | null>(null)
+export default function WelcomeScreen({ onDone, onCancel, accountAction }: Props): React.JSX.Element {
+  const [busyOAuth, setBusyOAuth] = useState<'chatgpt' | null>(null)
   const [busyKey, setBusyKey] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -142,23 +144,14 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
     return () => window.removeEventListener('pointerdown', onPointerDown)
   }, [])
 
-  const finish = useCallback(async (): Promise<void> => {
-    const result = await collieClient.configure()
-    if (!result.configured) {
-      throw new Error(result.error || "That didn't work. Double-check and try again?")
-    }
-    if (!mountedRef.current) return
-    onDone()
-  }, [onDone])
-
-  const cancelOAuth = useCallback((kind: 'chatgpt' | 'claude') => {
+  const cancelOAuth = useCallback((kind: 'chatgpt') => {
     oauthAttemptRef.current += 1
     setBusyOAuth(null)
     setError('')
     collieClient.cancelOAuthLogin(kind).catch(() => {})
   }, [])
 
-  const signInOAuth = useCallback(async (kind: 'chatgpt' | 'claude'): Promise<void> => {
+  const signInOAuth = useCallback(async (kind: 'chatgpt'): Promise<void> => {
     if (!collieClient.connected) {
       setError("Collie isn't connected yet. Give it a moment and try again.")
       return
@@ -171,14 +164,19 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
     try {
       await collieClient.oauthLogin(kind)
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
-      await finish()
+      const result = await collieClient.configure()
+      if (!result.configured) {
+        throw new Error(result.error || "That didn't work. Double-check and try again?")
+      }
+      if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
+      onDone()
     } catch (e) {
       if (oauthAttemptRef.current !== attempt || !mountedRef.current) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (oauthAttemptRef.current === attempt && mountedRef.current) setBusyOAuth(null)
     }
-  }, [finish])
+  }, [onDone])
 
   const pickProvider = useCallback(
     (value: string) => {
@@ -263,7 +261,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
   )
 
   const saveApiKey = useCallback(async (): Promise<void> => {
-    if (!apiKey.trim() && !isKeylessLocalProvider(provider, baseUrl)) return
+    if (!apiKey.trim() && !isKeylessLocalProvider(provider, baseUrl, protocolForProvider)) return
     const connectionName = displayName.trim() || provider
     if (custom && (!baseUrl.trim() || !model.trim())) {
       setError('A custom API needs a base URL and a model. Use "Detect models" to find one.')
@@ -422,11 +420,12 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
           </div>
           <h1 className="mt-3 text-2xl font-semibold">Welcome to Collie</h1>
           <p className="mt-1" style={{ color: 'var(--collie-text-muted)' }}>
-            Your personal AI. With a dog.
+            Choose which AI to use for chat. You can change this in Settings.
           </p>
         </div>
 
-        <ManagedInferenceCard onActivated={onDone} />
+        {accountAction}
+        {!window.account?.authenticatedPilot && <ManagedInferenceCard onActivated={onDone} />}
         <button
           onClick={() => void signInOAuth('chatgpt')}
           disabled={busyOAuth !== null || busyKey || busyLocal}
@@ -456,7 +455,11 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
         )}
 
         <button
-          onClick={() => void signInOAuth('claude')}
+          onClick={() => {
+            pickProvider('anthropic')
+            setApiKey('')
+            setShowKeyForm(true)
+          }}
           disabled={busyOAuth !== null || busyKey || busyLocal}
           className="rounded-xl border p-4 text-left transition hover:shadow-md disabled:opacity-50"
           style={{ borderColor: 'var(--collie-border)', background: 'var(--collie-surface)' }}
@@ -464,24 +467,13 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
           <div className="flex items-center gap-3">
             <BrandLogo brand="claude" size={32} />
             <div>
-              <div className="font-medium">I have a Claude subscription</div>
+              <div className="font-medium">Use Claude with an API key</div>
               <div className="text-sm" style={{ color: 'var(--collie-text-muted)' }}>
-                {busyOAuth === 'claude'
-                  ? 'Check your browser — finishing sign-in...'
-                  : 'Sign in with your Anthropic account. Opens your browser.'}
+                Connect with a key from Claude Console. API usage is billed separately.
               </div>
             </div>
           </div>
         </button>
-        {busyOAuth === 'claude' && (
-          <button
-            onClick={() => cancelOAuth('claude')}
-            className="text-xs underline"
-            style={{ color: 'var(--collie-text-muted)' }}
-          >
-            Cancel sign-in
-          </button>
-        )}
 
         <div
           className="rounded-xl border p-4"
@@ -490,7 +482,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
           <button
             onClick={() => {
               setShowKeyForm(!showKeyForm)
-              if (busyOAuth) cancelOAuth(busyOAuth as 'chatgpt' | 'claude')
+              if (busyOAuth) cancelOAuth(busyOAuth)
             }}
             disabled={busyKey || busyLocal}
             className="flex w-full items-center gap-3 text-left"
@@ -526,8 +518,12 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
                 </button>
                 {pickerOpen && (
                   <div
-                    className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border bg-white shadow-lg"
-                    style={{ borderColor: 'var(--collie-border)' }}
+                    className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border shadow-lg"
+                    style={{
+                      borderColor: 'var(--collie-border)',
+                      background: 'var(--collie-surface)',
+                      color: 'var(--collie-text)'
+                    }}
                   >
                     <input
                       autoFocus
@@ -536,7 +532,11 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
                       value={pickerQuery}
                       onChange={(event) => setPickerQuery(event.target.value)}
                       className="w-full border-b px-3 py-2 outline-none"
-                      style={{ borderColor: 'var(--collie-border)' }}
+                      style={{
+                        borderColor: 'var(--collie-border)',
+                        background: 'transparent',
+                        color: 'inherit'
+                      }}
                     />
                     <div className="max-h-56 overflow-y-auto">
                       {filteredProviders.map((item) => (
@@ -544,7 +544,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
                           key={item.id}
                           type="button"
                           onClick={() => pickProvider(item.id)}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-black/5"
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[var(--collie-bg)]"
                         >
                           <BrandLogo brand={item.id} size={20} />
                           <span className="flex-1">{item.name}</span>
@@ -562,6 +562,16 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
                   </div>
                 )}
               </div>
+
+              {!window.account?.authenticatedPilot && provider === 'anthropic' && (
+                <button
+                  type="button"
+                  className="self-start text-sm underline"
+                  onClick={() => void window.collie?.openExternal('https://platform.claude.com/settings/keys')}
+                >
+                  Get a Claude API key
+                </button>
+              )}
 
               {custom ? (
                 <>
@@ -696,9 +706,9 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
 
               <button
                 onClick={() => void saveApiKey()}
-                disabled={busyKey || (!apiKey.trim() && !isKeylessLocalProvider(provider, baseUrl)) || (custom && (!baseUrl.trim() || !model.trim()))}
-                className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-                style={{ background: 'var(--collie-btn-primary-bg)' }}
+                disabled={busyKey || busyOAuth !== null || (!apiKey.trim() && !isKeylessLocalProvider(provider, baseUrl, protocolForProvider)) || (custom && (!baseUrl.trim() || !model.trim()))}
+                className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+                style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
               >
                 {busyKey ? 'Connecting…' : 'Connect'}
               </button>
@@ -739,8 +749,8 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
                 <button
                   onClick={() => void connectLocal()}
                   disabled={busyLocal}
-                  className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-                  style={{ background: 'var(--collie-btn-primary-bg)' }}
+                  className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+                  style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
                 >
                   {busyLocal ? 'Connecting…' : 'Connect'}
                 </button>
@@ -749,7 +759,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
           </div>
         )}
 
-        <button
+        {!window.account?.authenticatedPilot && <button
           onClick={() => void window.collie?.openExternal(HELP_URL)}
           className="rounded-xl border border-dashed p-4 text-left transition hover:shadow-md"
           style={{ borderColor: 'var(--collie-border)' }}
@@ -763,7 +773,7 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
               </div>
             </div>
           </div>
-        </button>
+        </button>}
 
         {error && (
           <div
@@ -800,8 +810,8 @@ export default function WelcomeScreen({ onDone, onCancel }: Props): React.JSX.El
             <button
               onClick={() => void connectSessionOnly()}
               disabled={sessionOnlyBusy}
-              className="rounded-lg px-4 py-2 font-medium text-white transition disabled:opacity-50"
-              style={{ background: 'var(--collie-btn-primary-bg)' }}
+              className="rounded-lg px-4 py-2 font-medium transition disabled:opacity-50"
+              style={{ background: 'var(--collie-btn-primary-bg)', color: 'var(--collie-btn-primary-text)' }}
             >
               {sessionOnlyBusy ? 'Connecting…' : 'Continue for now'}
             </button>

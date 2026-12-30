@@ -20,6 +20,10 @@ research are not source of truth.
 
 - The root repository owns `collie-core/`, `collie-ui/`, `docs/`, and `tools/`.
 - The public website is maintained separately from the desktop application.
+- Use the pinned `nanobot-ai` wheel. Keep engine-specific Python imports and
+  integration code in `collie-core/collie_core/engine/`. Do not restore a
+  local `nanobot/` package or edit installed dependencies. For setup and
+  upgrade checks see [Collie Core](collie-core/README.md).
 - User data, credentials, internal investigations, private business material,
   recovery artifacts, runtime logs, caches, virtual environments, build output,
   and screenshots must remain outside source control.

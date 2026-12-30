@@ -76,5 +76,9 @@ class TemporaryChatCommands:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        self.temporary_chat.sessions.close(key)
+        sessions = self.temporary_chat.sessions
+        if hasattr(sessions, "aclose"):
+            await sessions.aclose(key)
+        else:
+            sessions.close(key)
         return {"closed": True}

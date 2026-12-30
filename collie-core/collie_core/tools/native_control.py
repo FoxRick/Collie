@@ -6,15 +6,15 @@ import json
 from dataclasses import fields
 from typing import Any
 
+from collie_core.engine.tool_api import Tool, current_request_context, tool_parameters
 from collie_core.native_control import NativeControl
 from collie_core.permissions.models import ExecutionContext, PermissionRequest, Risk
-from nanobot.agent.tools.base import Tool, tool_parameters
-from nanobot.agent.tools.context import current_request_context
+from collie_core.session_identity import desktop_session_key
 
 _controller: NativeControl | None = None
 
 
-def bind_native_control(controller: NativeControl) -> None:
+def bind_native_control(controller: NativeControl | None) -> None:
     global _controller
     _controller = controller
 
@@ -61,7 +61,7 @@ class NativeControlTool(Tool):
 
     @classmethod
     def enabled(cls, ctx: Any) -> bool:
-        return True
+        return _controller is not None
 
     @classmethod
     def create(cls, ctx: Any) -> NativeControlTool:
@@ -77,6 +77,13 @@ class NativeControlTool(Tool):
         context = ExecutionContext(
             **{f.name: metadata[f.name] for f in fields(ExecutionContext) if f.name in metadata}
         )
+        if (
+            not context.conversation_id
+            or request.session_key != desktop_session_key(context.conversation_id)
+            or context.shared_session_id
+            or context.origin != "chat"
+        ):
+            return self.error("Native control needs the current private desktop chat.")
         if kwargs.get("operation") == "stop":
             _controller.stop(context.conversation_id or "")
             return json.dumps({"stopped": True})

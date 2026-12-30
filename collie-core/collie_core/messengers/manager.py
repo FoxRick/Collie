@@ -2,7 +2,7 @@
 
 Instead of a companion phone app, Collie talks through the messengers the
 user already carries: Telegram, WhatsApp, Slack, and Discord. The channel
-implementations are vendored nanobot code; this manager owns:
+implementations are loaded by the engine adapter. This manager owns:
 
 - which messengers are enabled (SQLite settings) and their secrets
   (runtime-injected from the OS keychain, never persisted here),
@@ -30,17 +30,22 @@ from typing import Any
 from loguru import logger
 
 from collie_core.db import CollieDB, collie_home
-from nanobot.bus.events import InboundMessage, OutboundMessage
-from nanobot.bus.outbound_events import (
+from collie_core.engine.outbound import (
+    PAIRING_CODE_META_KEY,
+    InboundMessage,
+    MessageBus,
+    OutboundMessage,
     ProgressEvent,
     RetryWaitEvent,
     StreamDeltaEvent,
     StreamedResponseEvent,
     StreamEndEvent,
+    forget_senders,
+    load_channel_class,
     outbound_event_from_message,
+    paired_senders,
+    pending_pairings,
 )
-from nanobot.bus.queue import MessageBus
-from nanobot.pairing import PAIRING_CODE_META_KEY
 
 __all__ = ["MESSENGERS", "MessengerManager"]
 
@@ -54,6 +59,20 @@ MESSENGERS: dict[str, dict[str, Any]] = {
     "slack": {"label": "Slack", "secrets": ("bot_token", "app_token"), "emoji": "🏢"},
     "discord": {"label": "Discord", "secrets": ("token",), "emoji": "🎮"},
 }
+
+
+def _telegram_chat_id(sender: str) -> str:
+    """Pairing keys can include a username. Only the numeric ID is a DM address."""
+    numeric = sender.partition("|")[0]
+    return (
+        numeric if numeric.isascii() and numeric.isdigit() and not numeric.startswith("0") else ""
+    )
+
+
+def _paired_private_chat(name: str, chat_id: str) -> bool:
+    return bool(chat_id) and any(
+        _telegram_chat_id(sender) == chat_id for sender in paired_senders(name)
+    )
 
 
 def _is_group_chat_id(chat_id: str) -> bool:
@@ -111,13 +130,15 @@ class MessengerManager:
 
     def clear_local_connection(self, name: str) -> None:
         """Forget in-memory credentials and paired senders on disconnect."""
-        from nanobot.pairing import get_approved, revoke
-
         self._secrets.pop(name, None)
         self._errors.pop(name, None)
         self.db.set_setting(f"messengers.{name}.last_chat_id", None)
-        for sender_id in get_approved(name):
-            revoke(name, sender_id)
+        from collie_core.engine.services import deny_code
+
+        for request in pending_pairings():
+            if request.get("channel") == name:
+                deny_code(request["code"])
+        forget_senders(name)
 
     def set_deliver_automations(self, name: str, deliver: bool) -> None:
         self.db.set_setting(f"messengers.{name}.deliver_automations", "1" if deliver else "0")
@@ -157,8 +178,6 @@ class MessengerManager:
             await self._start_one(name, bus)
 
     async def _start_one(self, name: str, bus: MessageBus) -> None:
-        from nanobot.channels.registry import load_channel_class
-
         try:
             cls = load_channel_class(name)
             channel = cls(self._config_for(name), bus)
@@ -317,6 +336,21 @@ class MessengerManager:
 
     async def _deliver_one(self, name: str, channel: Any, msg: OutboundMessage) -> None:
         """Deliver one queued outbound message to its channel."""
+        # A private recipient may be revoked after enqueue, including mid-stream.
+        # A pairing reply may reach a stranger only for their own active code.
+        if name == "telegram":
+            chat_id = str(msg.chat_id)
+            if PAIRING_CODE_META_KEY in (msg.metadata or {}):
+                code = msg.metadata[PAIRING_CODE_META_KEY]
+                if msg.event is not None or not any(
+                    row.get("channel") == name
+                    and row.get("code") == code
+                    and _telegram_chat_id(str(row.get("sender_id"))) == chat_id
+                    for row in pending_pairings()
+                ):
+                    return
+            elif not _is_group_chat_id(chat_id) and not _paired_private_chat(name, chat_id):
+                return
         event = outbound_event_from_message(msg)
         if isinstance(event, (ProgressEvent, RetryWaitEvent)):
             return  # keep phones quiet: no tool hints / retries
@@ -491,7 +525,7 @@ class MessengerManager:
         if queue is None or not content:
             return False
         chat_id = str(self.db.get_setting(f"messengers.{name}.last_chat_id", "") or "")
-        if not chat_id or _is_group_chat_id(chat_id):
+        if not _paired_private_chat(name, chat_id):
             self._errors[name] = "no private chat yet — message Collie once from your phone"
             return False
         try:
@@ -504,17 +538,18 @@ class MessengerManager:
     async def confirm_pairing(self, name: str, sender_id: str) -> bool:
         """Send the required post-approval test reply to a paired Telegram user."""
         channel = self.channels.get(name)
-        if channel is None or not sender_id:
+        chat_id = _telegram_chat_id(sender_id)
+        if channel is None or not chat_id or sender_id not in paired_senders(name):
             return False
         try:
             await channel.send(
                 OutboundMessage(
                     channel=name,
-                    chat_id=sender_id,
+                    chat_id=chat_id,
                     content="Paired! I'm ready to chat here. 🐕",
                 )
             )
-            self.db.set_setting(f"messengers.{name}.last_chat_id", sender_id)
+            self.db.set_setting(f"messengers.{name}.last_chat_id", chat_id)
             return True
         except Exception as e:
             logger.error("Pairing confirmation failed on {} ({})", name, type(e).__name__)
@@ -524,10 +559,8 @@ class MessengerManager:
     # -- status ----------------------------------------------------------------
 
     def status(self) -> list[dict[str, Any]]:
-        from nanobot.pairing import get_approved, list_pending
-
         out: list[dict[str, Any]] = []
-        pending_all = list_pending()
+        pending_all = pending_pairings()
         for name, meta in MESSENGERS.items():
             connected = self.is_running(name)
             if name == "whatsapp" and connected:
@@ -547,7 +580,7 @@ class MessengerManager:
                     "connected": connected,
                     "deliver_automations": self._flag(f"messengers.{name}.deliver_automations"),
                     "error": self._errors.get(name) or fatal,
-                    "approved": get_approved(name),
+                    "approved": paired_senders(name),
                     "pending": [
                         {"code": p["code"], "sender_id": p["sender_id"]}
                         for p in pending_all

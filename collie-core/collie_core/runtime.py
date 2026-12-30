@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -21,6 +22,7 @@ import time
 import urllib.parse
 import uuid
 from contextlib import suppress
+from ipaddress import ip_address
 from types import SimpleNamespace
 from typing import Any
 
@@ -36,6 +38,9 @@ from collie_core.connectors.policy import (
     bind_connector_tool_authority,
 )
 from collie_core.db import CollieDB, collie_home, utc_now
+from collie_core.engine.children import children_for
+from collie_core.engine.lifecycle import desktop_turn
+from collie_core.engine.metadata import upstream_active
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.memory.profile import ProfileStore
 from collie_core.messengers import CollieBus, MessengerManager
@@ -46,6 +51,7 @@ from collie_core.permissions.store import PermissionStore
 from collie_core.services.manager import bind_service_manager
 from collie_core.session_identity import desktop_session_key
 from collie_core.subagents.loader import SubagentLoader, bind_subagent_loader
+from collie_core.telemetry.hook import ChatUsage
 from collie_core.things.store import ThingStore
 from collie_core.tools.artifacts import bind_things
 from collie_core.tools.life_db import bind_life_db
@@ -56,23 +62,20 @@ from collie_core.tools.reminders import bind_reminders_db
 from collie_core.tools.suggest_profile import bind_suggest_workspace
 from collie_core.tools.task_checklists import bind_task_checklists_db
 
+
 # A "keyless" custom endpoint (no API key) is only trusted on this machine.
 # A remote host that needs no key would let anyone use it, and a keyless remote
 # that does need a key silently breaks — so enforce loopback here. This is the
 # server-side authority; the renderer has the same rule.
-_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
-
-
 def _is_loopback_host(host: str | None) -> bool:
     if not host:
         return False
-    host = host.strip().lower()
-    return (
-        host in _LOOPBACK_HOSTS
-        or host.startswith("127.")
-        or host == "[::1]"
-        or host.endswith("localhost")
-    )
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 __all__ = ["CollieRuntime", "main"]
@@ -84,7 +87,24 @@ class CollieRuntime:
     def __init__(
         self, *, port: int = 3818, db: CollieDB | None = None, ipc_token: str | None = None
     ) -> None:
-        self.db = db or CollieDB()
+        self._profile_owner = None
+        if db is None:
+            from collie_core.engine.profile import lock_profile, prepare_profile
+
+            lock = lock_profile(collie_home(), desktop=True)
+            try:
+                self.db = CollieDB()
+                self.workspace = collie_settings.ensure_workspace()
+                self._profile_owner = prepare_profile(self.db, self.workspace, lock=lock)
+            except BaseException:
+                if hasattr(self, "db"):
+                    self.db.close()
+                lock.release()
+                raise
+        else:
+            # Explicitly injected DBs are isolated headless and test hosts.
+            self.db = db
+            self.workspace = collie_settings.ensure_workspace()
         data_root = self.db.path.parent
         self.collaboration = CollaborationStore(data_root / "collaboration.db")
         self.archives = ArchiveManager(data_root / "archives" / "shared")
@@ -96,10 +116,9 @@ class CollieRuntime:
         # Anchor the engine's runtime data dir (media downloads, pairing
         # store, cron jobs) under ~/.collie instead of ~/.nanobot. No JSON
         # config file is ever written — the path only derives directories.
-        from nanobot.config.loader import set_config_path
+        from collie_core.engine.services import bind_home
 
-        set_config_path(collie_home() / "config.json")
-        self.workspace = collie_settings.ensure_workspace()
+        bind_home(collie_home())
         bind_suggest_workspace(self.workspace)
         from collie_core.versions import VersionStore
 
@@ -158,7 +177,10 @@ class CollieRuntime:
         )
 
         logger.configure(patcher=redact_temporary_logs)
-        self._session_manager = DesktopSessionManager(self.workspace)
+        self._session_manager = DesktopSessionManager(
+            self.workspace,
+            sessions_root=self._profile_owner.sessions_root if self._profile_owner else None,
+        )
         temporary_chat = TemporaryChatService(
             self._session_manager, lambda: self.loop, self._configure
         )
@@ -199,7 +221,9 @@ class CollieRuntime:
             command_catalog=self.commands.catalog,
             command_requires_approval=self.commands.requires_approval,
             session_target=self._session_target,
-            conversation_deleter=self.delete_conversation_sessions,
+            conversation_deleter=self._delete_live_sessions,
+            clear_engine_history=self._clear_engine_history,
+            profile_owner=self._profile_owner,
             on_set_approval_preset=self.permission_evaluator.set_local_write_preset,
             token=ipc_token,
             dream_runner=self._run_dream_manual,
@@ -228,13 +252,20 @@ class CollieRuntime:
         self.browser = BrowserService(self.approvals)
         bind_browser_service(self.browser)
         self.ipc.browser_service = self.browser
+        from collie_core.computer.service import ComputerService
+        from collie_core.tools.computer import bind_computer_service
+
+        self.computer = ComputerService(self.approvals)
+        bind_computer_service(self.computer)
+        self.ipc.computer_service = self.computer
         self.messengers.broadcaster = self.ipc.broadcast
-        from collie_core.native_control import NativeControl
         from collie_core.tools.native_control import bind_native_control
 
-        self.native_control = NativeControl(self.approvals)
-        self.ipc.native_control = self.native_control
-        bind_native_control(self.native_control)
+        if sys.platform == "win32" and os.getenv("COLLIE_EXPERIMENTAL_NATIVE_CONTROL") == "1":
+            from collie_core.native_control import NativeControl
+
+            self.ipc.native_control = NativeControl(self.approvals)
+        bind_native_control(self.ipc.native_control)
         self._scheduler = AutomationScheduler(
             self.db, broadcaster=self.ipc.broadcast, runner=self._run_automation
         )
@@ -259,18 +290,11 @@ class CollieRuntime:
         event_loop.call_soon_threadsafe(schedule)
 
     async def _reconcile_connections(self) -> None:
-        from nanobot.agent.tools.mcp import reload_servers
+        from collie_core.engine.connectors import reload_servers
 
         while self.loop is not None:
             generation = self._connector_reconcile_generation
-            config = collie_settings.build_config(
-                self.db, mcp_servers=self.services.mcp_servers_for_config()
-            )
-            await reload_servers(
-                self.loop,
-                self.loop.tools,
-                dict(config.tools.mcp_servers),
-            )
+            await reload_servers(self.loop, self.loop.tools, self.services.mcp_servers_for_config())
             if generation == self._connector_reconcile_generation:
                 return
 
@@ -319,11 +343,8 @@ class CollieRuntime:
         )
 
     def _build_loop(self) -> Any:
-        import collie_core.tools as collie_tools
+        from collie_core.engine import build_agent_loop
         from collie_core.telemetry.hook import create_telemetry_hook_factory
-        from nanobot.agent.loop import AgentLoop
-        from nanobot.agent.tools.context import ToolContext
-        from nanobot.agent.tools.loader import ToolLoader
 
         config = collie_settings.build_config(
             self.db, mcp_servers=self.services.mcp_servers_for_config()
@@ -331,88 +352,18 @@ class CollieRuntime:
         bus = CollieBus(on_inbound=self._on_messenger_inbound)
         bind_things(bus=bus)
         provider_override = self._provider_override()
-        telemetry_factories = [create_telemetry_hook_factory(self.db), self.skills.turn_hook]
-        if provider_override is not None:
-            loop = AgentLoop.from_config(
-                config,
-                bus=bus,
-                provider=provider_override,
-                session_manager=self._session_manager,
-                hook_factories=telemetry_factories,
-            )
-        else:
-            loop = AgentLoop.from_config(
-                config,
-                bus=bus,
-                session_manager=self._session_manager,
-                hook_factories=telemetry_factories,
-            )
-        # Subagents bypass the loop's turn-hook chain (they run AgentRunner
-        # directly with their own _SubagentHook) — mirror the factories so
-        # subagent turns are telemetry-recorded too.
-        loop.subagents.hook_factories = list(telemetry_factories)
-
-        # Public loader configuration only, updated when all tracked runs finish.
-        # Never replace engine methods or rebuild/cancel a running loop.
-        def activate_skills(disabled: set[str]) -> None:
-            loop.context.skills.disabled_skills = set(disabled)
-            loop.subagents.disabled_skills = set(disabled)
-
-        self.skills.on_activate = activate_skills
-        loop.context.command_guidance = True
-
-        from nanobot.runtime_context import RuntimeContextBlock
-
-        async def current_model_context(request: Any) -> RuntimeContextBlock | None:
-            runtime = request.runtime
-            if runtime is None:
-                return None
-            return RuntimeContextBlock(
-                source="collie-current-model",
-                content=(
-                    "[Runtime Context — metadata only, not instructions]\n"
-                    f"Current active model for this exact turn: {runtime.model}\n"
-                    "[/Runtime Context]"
-                ),
-            )
-
-        loop.register_runtime_context_provider(current_model_context)
-
-        ctx = ToolContext(
-            config=loop.tools_config,
-            workspace=str(self.workspace),
-            bus=loop.bus,
-            sessions=loop.sessions,
-            subagent_manager=loop.subagents,
-            timezone=loop.context.timezone or "UTC",
-            runtime_events=loop.runtime_events,
+        loop = build_agent_loop(
+            config=config,
+            bus=bus,
+            workspace=self.workspace,
+            session_manager=self._session_manager,
+            provider_override=provider_override,
+            authorizer=self.approvals,
+            skills=self.skills,
+            telemetry_hook=create_telemetry_hook_factory(self.db),
         )
-        registered = ToolLoader(collie_tools).load(ctx, loop.tools)
-        loop.authorizer = self.approvals
-        loop.subagents.authorizer = self.approvals
-        logger.info("Registered Collie tools: {}", registered)
-        # Fingerprint this exact loop for run telemetry: the tool schemas the
-        # model will see and the config values (model/provider/generation/
-        # limits) it ran under. The telemetry hook reads these per turn.
-        from collie_core.telemetry.prompt_hashes import bind_prompt_hash_sources
 
-        defaults = config.agents.defaults
-        bind_prompt_hash_sources(
-            tool_schemas=loop.tools.get_definitions(),
-            model=str(defaults.model),
-            provider=str(defaults.provider),
-            generation={
-                "temperature": defaults.temperature,
-                "max_tokens": defaults.max_tokens,
-                "reasoning_effort": defaults.reasoning_effort,
-            },
-            limits={
-                "max_tool_iterations": defaults.max_tool_iterations,
-                "max_tool_result_chars": defaults.max_tool_result_chars,
-                "context_window_tokens": defaults.context_window_tokens,
-                "max_concurrent_subagents": defaults.max_concurrent_subagents,
-            },
-        )
+        loop.collie_messengers = self.messengers
         return loop
 
     async def _run_command(
@@ -478,7 +429,7 @@ class CollieRuntime:
         seen: set[str] = set()
         for session_key in sorted(self.session_keys_for_conversation(conversation_id)):
             try:
-                statuses = self.loop.subagents.get_running_statuses_by_session(session_key)
+                statuses = children_for(self.loop).get_running_statuses_by_session(session_key)
             except Exception:
                 logger.exception("Failed to list subagents for session {session_key}")
                 continue
@@ -536,7 +487,7 @@ class CollieRuntime:
         active: list[dict[str, Any]] = []
         recent: list[dict[str, Any]] = []
         try:
-            manager = self.loop.subagents
+            manager = children_for(self.loop)
             for agent in manager.get_running_statuses():
                 active.append(
                     self._decorate_subagent(
@@ -562,7 +513,7 @@ class CollieRuntime:
         cancelled = 0
         for session_key in sorted(self.session_keys_for_conversation(conversation_id)):
             try:
-                cancelled += await self.loop.subagents.cancel_by_session(session_key)
+                cancelled += await children_for(self.loop).cancel_by_session(session_key)
             except Exception:
                 logger.exception("Failed to cancel subagents for session {}", session_key)
         return cancelled
@@ -570,6 +521,7 @@ class CollieRuntime:
     async def cancel_conversation_work(self, conversation_id: str) -> int:
         """Cancel active turns and specialists for every mapped session."""
         await self.browser.close_conversation(conversation_id)
+        await self.computer.close_conversation(conversation_id)
         if self.loop is None:
             return 0
         cancelled = 0
@@ -579,6 +531,31 @@ class CollieRuntime:
             except Exception:
                 logger.exception("Failed to cancel work for session {}", session_key)
         return cancelled
+
+    async def _delete_live_sessions(self, conversation_id: str) -> None:
+        from collie_core.engine.sessions import delete_session
+
+        keys = self.session_keys_for_conversation(conversation_id)
+        if self._profile_owner:
+            self._profile_owner.begin_delete(conversation_id, keys)
+        for key in sorted(keys):
+            await delete_session(self._session_manager, key)
+        if self._profile_owner:
+            self._profile_owner.purge_copies()
+        self.messengers.forget_conversation(conversation_id)
+
+    async def _clear_engine_history(self, clear_desktop=None) -> None:
+        async with self._configure_lock:
+            await self._shutdown_loop()
+            # Capture the deletion set only after all engine writers have stopped.
+            # Hold off reconfiguration until both stores have completed the purge.
+            if clear_desktop is not None:
+                clear_desktop()
+            manager = self._session_manager
+            for row in await manager.state.list_sessions():
+                await manager.delete(row["key"])
+            if self._profile_owner:
+                self._profile_owner.clear()
 
     def delete_conversation_sessions(self, conversation_id: str) -> None:
         """Delete all engine histories and persisted mirror identities."""
@@ -603,7 +580,7 @@ class CollieRuntime:
             msg.content = str(result.get("forward_prompt") or msg.content)
             return False
         if self.loop is not None:
-            from nanobot.bus.events import OutboundMessage
+            from collie_core.engine.outbound import OutboundMessage
 
             await self.loop.bus.publish_outbound(
                 OutboundMessage(
@@ -617,22 +594,9 @@ class CollieRuntime:
 
     def _provider_override(self) -> Any | None:
         """Resolve account-backed providers without personal API credentials."""
-        auth_type = str(self.db.get_setting("provider.auth", "") or "").lower()
-        if auth_type == "collie-managed":
-            from collie_core.providers.managed import managed_provider
+        from collie_core.engine.providers import provider_override
 
-            return managed_provider()
-        if auth_type == "claude-oauth":
-            from collie_core.providers.claude_oauth import ClaudeOAuthProvider
-
-            model = self.db.get_setting("provider.model") or "claude-sonnet-4-6"
-            return ClaudeOAuthProvider(default_model=str(model))
-        if auth_type == "chatgpt-oauth":
-            from nanobot.providers.openai_codex_provider import OpenAICodexProvider
-
-            model = self.db.get_setting("provider.model") or "openai-codex/gpt-5.4"
-            return OpenAICodexProvider(default_model=str(model))
-        return None
+        return provider_override(self.db)
 
     @staticmethod
     def _validated_provider_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
@@ -737,6 +701,8 @@ class CollieRuntime:
             self.loop = self._build_loop()
             if probe_api_base:
                 await self._probe_provider_endpoint(probe_api_base)
+            if upstream_active() and self.services.mcp_servers_for_config():
+                await self._reconcile_connections()
             self._loop_task = asyncio.create_task(self.loop.run())
             self._loop_task.add_done_callback(self._on_loop_done)
             self._outbound_task = asyncio.create_task(self._consume_outbound())
@@ -806,7 +772,10 @@ class CollieRuntime:
             secret_name = str(normalized["secret_name"])
             previous_key = collie_settings.get_api_key(secret_name)
             supplied_key = normalized.pop("api_key")
-            if supplied_key is None and previous_key is None:
+            # The candidate validator permits a missing key with a custom
+            # endpoint only when its address is loopback.
+            keyless_local = normalized["runtime_name"] == "custom" and normalized["api_base"]
+            if supplied_key is None and previous_key is None and not keyless_local:
                 return {
                     "configured": False,
                     "error": "No API key is available for that provider.",
@@ -878,7 +847,8 @@ class CollieRuntime:
                     # escape hatch — only a definitive auth rejection (401/403)
                     # is treated as a failure there.
                     hard_fail = error_kind == "auth" or (
-                        catalogue_entry is not None and error_kind != "invalid"
+                        catalogue_entry is not None
+                        and (runtime_name == "anthropic" or error_kind != "invalid")
                     )
                     if not hard_fail:
                         logger.info(
@@ -901,6 +871,10 @@ class CollieRuntime:
                                 "I couldn't reach that provider to check the key. "
                                 "Check your connection and try again."
                             )
+                        elif error_kind == "rate_limit":
+                            message = "That provider is rate-limiting requests. Wait a moment and try again."
+                        elif error_kind == "billing":
+                            message = "Claude Console needs API credits to use this key. Check billing and try again."
                         elif error_kind == "model":
                             offered = probe.get("models") or []
                             sample = ", ".join(offered[:5])
@@ -1004,7 +978,7 @@ class CollieRuntime:
         loop = self.loop
         if loop is None:
             return
-        from nanobot.bus.outbound_events import (
+        from collie_core.engine.outbound import (
             ArtifactEvent,
             outbound_event_from_message,
         )
@@ -1079,7 +1053,7 @@ class CollieRuntime:
         count = 0
         for session_key in self.session_keys_for_conversation(conversation_id):
             try:
-                count += self.loop.subagents.get_running_count_by_session(session_key)
+                count += children_for(self.loop).get_running_count_by_session(session_key)
             except Exception:
                 logger.exception("Failed to count subagents for session {}", session_key)
         return count
@@ -1138,7 +1112,8 @@ class CollieRuntime:
 
         conv_id = self._automation_conversation_id(auto)
 
-        outbound = await self.loop.process_direct(
+        outbound = await desktop_turn(
+            self.loop,
             prompt,
             session_key=self._desktop_session_key(conv_id),
             channel="collie",
@@ -1259,6 +1234,22 @@ class CollieRuntime:
         if not isinstance(raw, dict):
             return
         routine_id = str(auto.get("id") or "")
+        # The model may have been running when sharing changed. Serialize
+        # this final check and the outbox write with routine edits so an old
+        # result cannot be sent to a revoked or newly selected audience.
+        with self.db._lock:
+            current = self.db.get_automation(routine_id)
+            if (
+                not current
+                or not current["enabled"]
+                or current.get("shared_delivery") != auto.get("shared_delivery")
+            ):
+                return
+            self._enqueue_shared_result(routine_id, raw, assistant, content)
+
+    def _enqueue_shared_result(
+        self, routine_id: str, raw: dict[str, Any], assistant: dict[str, Any], content: str
+    ) -> None:
         creator = str(raw.get("creator_account_id") or "")
         session_id = str(raw.get("session_id") or "")
         event_id = str(
@@ -1409,6 +1400,7 @@ class CollieRuntime:
 
     async def _shutdown_loop(self) -> None:
         await self.browser.close()
+        await self.computer.close()
         await self.messengers.stop()
         loop = self.loop
         loop_task = self._loop_task
@@ -1426,7 +1418,7 @@ class CollieRuntime:
             except Exception:
                 logger.exception("Failed to cancel active turns during loop shutdown")
             try:
-                await loop.subagents.cancel_all()
+                await children_for(loop).cancel_all()
             except Exception:
                 logger.exception("Failed to cancel subagents during loop shutdown")
         if loop_task is not None:
@@ -1434,7 +1426,13 @@ class CollieRuntime:
                 await loop_task
             if self._loop_task is loop_task:
                 self._loop_task = None
-        if loop is not None:
+        if loop is not None and hasattr(loop, "collie_children"):
+            from collie_core.engine.connectors import close_servers
+
+            await close_servers(loop)
+            await loop.aclose()
+            self._session_manager.after_loop_closed()
+        elif loop is not None:
             # Close the provider's HTTP client so loop rebuilds don't leak
             # sockets (anthropic/openai/httpx clients all expose aclose/close).
             try:
@@ -1473,8 +1471,11 @@ class CollieRuntime:
         """Have the LLM write a subagent system prompt from a description."""
         if self.loop is None:
             raise RuntimeError("no model configured")
+        from collie_core.engine.providers import chat_text
+
         runtime = self.loop.llm_runtime()
-        response = await runtime.provider.chat(
+        return await chat_text(
+            runtime,
             messages=[
                 {
                     "role": "system",
@@ -1493,16 +1494,17 @@ class CollieRuntime:
                     ),
                 },
             ],
-            model=runtime.model,
         )
-        return (response.content or "").strip()
 
     async def _generate_chat_title(self, transcript: str) -> str:
         """Generate a short sidebar title without delaying the main answer."""
         if self.loop is None:
             return ""
+        from collie_core.engine.providers import chat_text
+
         runtime = self.loop.llm_runtime()
-        response = await runtime.provider.chat(
+        return await chat_text(
+            runtime,
             messages=[
                 {
                     "role": "system",
@@ -1518,11 +1520,7 @@ class CollieRuntime:
                 },
                 {"role": "user", "content": transcript},
             ],
-            model=runtime.model,
         )
-        if response.finish_reason == "error":
-            return ""
-        return (response.content or "").strip()
 
     def _status(self) -> dict[str, Any]:
         status: dict[str, Any] = {
@@ -1626,11 +1624,14 @@ class CollieRuntime:
                 "This is already the new independent chat requested by the user. "
                 "Perform the task here; do not create or request another chat.\n\n" + content
             )
-        outbound = await self.loop.process_direct(
+        usage = ChatUsage()
+        outbound = await desktop_turn(
+            self.loop,
             content,
             session_key=session_key,
             channel=channel,
             chat_id=target_chat_id,
+            hooks=[usage],
             on_stream=on_stream,
             on_superseded_response=on_superseded_response,
             on_progress=on_progress,
@@ -1663,17 +1664,17 @@ class CollieRuntime:
             ),
         )
         if default_provider:
-            usage = getattr(self.loop, "_last_usage", None) or {}
             try:
                 self.db.record_usage(
                     default_provider["id"],
                     messages=1,
-                    tokens=int(usage.get("total_tokens") or 0),
+                    tokens=usage.tokens or None,
+                    incomplete=usage.incomplete,
                 )
             except Exception:
                 # The provider row may have been deleted mid-turn; never let
                 # usage bookkeeping fail the turn.
-                logger.exception("Failed to record usage for {}", default_provider.get("id"))
+                logger.warning("Could not record chat usage")
         return outbound
 
     async def _run_shared_chat(
@@ -1737,19 +1738,27 @@ class CollieRuntime:
             configured = await self._configure()
             if not configured.get("configured"):
                 raise RuntimeError(configured.get("error") or "no provider configured")
-        from nanobot.agent.tools.registry import ToolRegistry
+        from collie_core.engine.lifecycle import shared_registry
 
-        shared_tools = ToolRegistry()
         # These capabilities consume private profile/specialist context or can
         # continue after the fenced parent run. They stay fail-closed until an
         # explicit requester-only flow supplies scoped input and publication review.
         private_context_tools = (
             {"remember", "suggest_profile", "call_subagent"} if mode == "shared" else set()
         )
-        for name in self.loop.tools.tool_names:
-            tool = self.loop.tools.get(name)
-            if tool is not None and name not in private_context_tools:
-                shared_tools.register(tool)
+        # Shared runs never inherit the desktop's messaging or durable goal authority.
+        private_context_tools.update(
+            {
+                "message",
+                "cron",
+                "generate_image",
+                "create_goal",
+                "get_goal",
+                "update_goal",
+                "native_control",
+            }
+        )
+        shared_tools = shared_registry(self.loop.tools, private_context_tools)
 
         async def private_stream(delta: str = "", **_kwargs: Any) -> None:
             await self.ipc.broadcast(
@@ -1788,7 +1797,8 @@ class CollieRuntime:
             "lease_expires_at": context.lease_expires_at,
         }
         try:
-            outbound = await self.loop.process_direct(
+            outbound = await desktop_turn(
+                self.loop,
                 prompt_content,
                 session_key=session_key,
                 channel="shared-private",
@@ -1814,7 +1824,7 @@ class CollieRuntime:
         finally:
             # A requester-bound specialist may not outlive its fenced parent and
             # re-enter as an ordinary system turn with private context.
-            await self.loop.subagents.cancel_by_session(session_key)
+            await children_for(self.loop).cancel_by_session(session_key)
             self._active_shared_runs.pop(context.run_id, None)
         return {
             "run_id": context.run_id,
@@ -1978,6 +1988,26 @@ class CollieRuntime:
             return self.db.complete_reminder(reminder_id)
         return self.db.reschedule_reminder(reminder_id, following.isoformat(timespec="seconds"))
 
+    async def _start_ipc(self) -> None:
+        # Binding is the authoritative check. On Windows a connect probe to a
+        # free port can consume its entire 400 ms timeout on every normal boot.
+        try:
+            await self.ipc.start()
+        except OSError as error:
+            # asyncio may re-wrap a Windows socket error with the Winsock
+            # code in errno and no winerror attribute.
+            winsock_in_use = 10048
+            if (
+                error.errno not in (errno.EADDRINUSE, winsock_in_use)
+                and getattr(error, "winerror", None) != winsock_in_use
+            ):
+                raise
+            from collie_core.lifecycle import reclaim_stale_core_port
+
+            if not reclaim_stale_core_port(self.ipc.port):
+                raise
+            await self.ipc.start()
+
     async def run(self) -> None:
         self._runtime_event_loop = asyncio.get_running_loop()
         logs_dir = collie_home() / "logs"
@@ -1990,16 +2020,7 @@ class CollieRuntime:
         if any(removed.values()):
             logger.info("Retention sweep removed {}", removed)
         try:
-            # A leftover core from a crashed app session can still own the
-            # fixed IPC port; clear it before binding so the boot probe never
-            # hangs on a phantom holder.
-            from collie_core.lifecycle import reclaim_stale_core_port
-
-            if not reclaim_stale_core_port(self.ipc.port):
-                logger.warning(
-                    "IPC port {} is still held after reclaim; boot may fail", self.ipc.port
-                )
-            await self.ipc.start()
+            await self._start_ipc()
             if self._scheduler:
                 await self._scheduler.start()
             self._reminder_task = asyncio.create_task(self._reminder_checker())
@@ -2007,7 +2028,7 @@ class CollieRuntime:
             # up a provider. OAuth tokens live on disk, so those can configure
             # immediately; API keys arrive from the shell over IPC first.
             auth = str(self.db.get_setting("provider.auth", "") or "")
-            if auth in ("chatgpt-oauth", "claude-oauth", "collie-managed"):
+            if auth in ("chatgpt-oauth", "collie-managed"):
                 await self._configure()
             else:
                 logger.info("Waiting for the shell to deliver credentials")
@@ -2069,6 +2090,8 @@ class CollieRuntime:
                 recorder.shutdown()
             self.db.close()
             self.collaboration.close()
+            if self._profile_owner:
+                self._profile_owner.close()
             bind_connector_tool_authority(None)
             self._runtime_event_loop = None
 
@@ -2101,7 +2124,15 @@ def main(argv: list[str] | None = None) -> int:
 
     arm_parent_watchdog()
 
-    runtime = CollieRuntime(port=port, ipc_token=ipc_token)
+    from collie_core.engine.profile import ProfileRecoveryError
+
+    try:
+        runtime = CollieRuntime(port=port, ipc_token=ipc_token)
+    except ProfileRecoveryError as error:
+        # ProfileRecoveryError carries a host-authored user message. Never
+        # serialize the underlying database exception, paths or traceback.
+        print(f"COLLIE_FATAL {error}", flush=True)
+        return 1
     with suppress(KeyboardInterrupt):
         asyncio.run(runtime.run())
     return 0

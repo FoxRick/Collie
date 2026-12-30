@@ -11,6 +11,8 @@ These rules apply to the Electron and React desktop application.
   long-lived secrets or arbitrary Node access.
 - `scripts/` and `electron-builder.yml` define packaging and release behavior;
   path changes must be verified against packaged output, not only dev mode.
+  On Windows, browser automation and MCP share the reviewed Playwright Node
+  executable. Keep its bytes, license and both integrity checks in sync.
 
 The Python runtime currently lives at sibling `../collie-core`. Path-sensitive
 launch and staging logic must move together in a dedicated migration.

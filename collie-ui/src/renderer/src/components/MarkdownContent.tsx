@@ -17,7 +17,7 @@ export default function MarkdownContent({ content }: Props): React.JSX.Element {
             : defaultUrlTransform(url)
         )}
         components={{
-          a: ({ href, children }) => (
+          a: ({ href, children }) => globalThis.window?.account?.authenticatedPilot ? <span>{children}</span> : (
             <a
               href={href}
               target="_blank"

@@ -21,6 +21,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { coreRoot, findPython } from './python'
 import { terminateProcessTree } from './process-tree'
+import { canUseRuntime } from './runtime-access'
 
 let child: ChildProcess | null = null
 let stopping = false
@@ -69,6 +70,7 @@ function petSettingsDir(): string {
 }
 
 export function spawnPet(isDev: boolean): boolean {
+  if (!canUseRuntime()) return false
   if (!PET_AVAILABLE) {
     console.log('[pet] Desktop pet is gated off for this release (coming soon).')
     return false

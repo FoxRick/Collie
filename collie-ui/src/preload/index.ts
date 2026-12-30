@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopAction, DesktopMenuState } from '../shared/desktop-menu'
 import type { FeedbackResult, FeedbackSubmission } from '../shared/feedback'
 import type { CollaborationBridge } from '../shared/collaboration'
 import type {
@@ -24,6 +25,7 @@ export interface FailedUpdateInfo {
 }
 
 export interface UpdateStatus {
+  preview?: boolean
   phase: UpdatePhase
   currentVersion: string
   availableVersion?: string
@@ -73,6 +75,19 @@ export interface InstallResult {
 }
 
 const api = {
+  setDesktopMenu: (state: DesktopMenuState): Promise<void> =>
+    ipcRenderer.invoke('collie:desktop-menu', state),
+  onDesktopAction: (listener: (action: DesktopAction) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, action: DesktopAction): void => listener(action)
+    ipcRenderer.on('collie:desktop-action', handler)
+    void ipcRenderer.invoke('collie:desktop-ready', true).catch(() => undefined)
+    return () => {
+      ipcRenderer.removeListener('collie:desktop-action', handler)
+      void ipcRenderer.invoke('collie:desktop-ready', false).catch(() => undefined)
+    }
+  },
+  engineState: (): Promise<import('../shared/engine').EngineState> =>
+    ipcRenderer.invoke('collie:engine-state'),
   coreState: (): Promise<{ state: string; port: number; token: string; error: string }> =>
     ipcRenderer.invoke('collie:core-state'),
   // #122: renderer -> main -> core command relay. The renderer builds a
@@ -115,6 +130,8 @@ const api = {
     ipcRenderer.invoke('collie:preview-connector-import-file'),
   discardConnectorImportSecrets: (handles: string[]): Promise<void> =>
     ipcRenderer.invoke('collie:discard-connector-import-secrets', handles),
+  browserFile: (conversationId: string, command: import('../shared/browser').BrowserCommand, direction: 'upload' | 'download'): Promise<import('../shared/browser').BrowserResult | null> =>
+    ipcRenderer.invoke('collie:browser-file', conversationId, command, direction),
   pickAttachments: (): Promise<Array<{ name: string; mime: string; size: number; data_url: string }>> =>
     ipcRenderer.invoke('collie:pick-attachments'),
   pickProjectFolder: (): Promise<string | null> =>
@@ -165,10 +182,20 @@ const api = {
 }
 
 const accountApi = {
+  // Display hint only. Main independently enforces the preview restrictions.
+  isolatedPreview: process.argv.includes('--collie-isolated-preview'),
+  authenticatedPilot: process.argv.includes('--collie-authenticated-pilot'),
   inferenceStatus: (): Promise<{ configured: boolean; available: boolean; signedIn: boolean; remaining: number; limit: number; resetsAt: string | null; message: string }> =>
     ipcRenderer.invoke('account:inference-status'),
   useInference: (): Promise<{ configured: boolean; error?: string }> =>
     ipcRenderer.invoke('account:use-inference'),
+  desktopAccess: (): Promise<boolean> => ipcRenderer.invoke('account:desktop-access'),
+  onDesktopAccessChanged: (callback: (allowed: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, allowed: boolean): void => callback(allowed)
+    ipcRenderer.on('account:desktop-access-changed', listener)
+    return () => ipcRenderer.removeListener('account:desktop-access-changed', listener)
+  },
+  cancelSignIn: (): Promise<void> => ipcRenderer.invoke('account:cancel-sign-in'),
   startSignIn: (): Promise<AccountState> => ipcRenderer.invoke('account:start-sign-in'),
   getState: (): Promise<AccountState> => ipcRenderer.invoke('account:get-state'),
   signOut: (): Promise<AccountState> => ipcRenderer.invoke('account:sign-out'),

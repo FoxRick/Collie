@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from nanobot.config.loader import set_config_path
+from nanobot.config.network import NetworkConfig
+from nanobot.config.schema import Config, ImageGenerationToolConfig, ProviderConfig
+from nanobot.providers.image_generation import GeneratedImageResponse
 
 from collie_core.db import CollieDB
+from collie_core.engine.file_access import file_access_turn, set_live_local_file_scope
+from collie_core.engine.image_tool import ImageGenerationTool, build_image_tools
+from collie_core.permissions.classifier import classify_tool
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import Effect, ExecutionContext, Risk
 from collie_core.permissions.store import PermissionStore
-from nanobot.agent.tools.image_generation import ImageGenerationTool
-from nanobot.config.loader import set_config_path
-from nanobot.config.schema import ImageGenerationToolConfig, ProviderConfig
-from nanobot.providers.image_generation import GeneratedImageResponse
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -45,7 +49,9 @@ def test_image_generation_requires_fresh_provider_egress_approval(tmp_path: Path
         workspace=tmp_path,
         config=ImageGenerationToolConfig(enabled=True, provider="aihubmix"),
     )
-    request = tool.permission_request({"prompt": "edit", "reference_images": ["reference.png"]})
+    request = classify_tool(
+        tool, tool.name, {"prompt": "edit", "reference_images": ["reference.png"]}
+    )
     db = CollieDB(tmp_path / "collie.db")
     db.add_approval_rule(
         action="*", resource_pattern="*", effect="allow", scope_type="run", scope_value="run-1"
@@ -78,7 +84,7 @@ async def test_generate_image_tool_stores_artifact_and_source_images(
     FakeImageClient.instances = []
     monkeypatch.setattr(
         "nanobot.agent.tools.image_generation.get_image_gen_provider",
-        lambda name: FakeImageClient if name == "openrouter" else None,
+        lambda name, connection: FakeImageClient if name == "openrouter" else None,
     )
     ref = tmp_path / "ref.png"
     ref.write_bytes(PNG_BYTES)
@@ -88,13 +94,14 @@ async def test_generate_image_tool_stores_artifact_and_source_images(
         provider_config=ProviderConfig(api_key="sk-or-test"),
     )
 
-    result = await tool.execute(
-        prompt="make this blue",
-        reference_images=["ref.png"],
-        aspect_ratio="16:9",
-        image_size="2K",
-        count=2,
-    )
+    with file_access_turn("images", project_path=tmp_path):
+        result = await tool.execute(
+            prompt="make this blue",
+            reference_images=["ref.png"],
+            aspect_ratio="16:9",
+            image_size="2K",
+            count=2,
+        )
 
     payload = json.loads(result)
     artifacts = payload["artifacts"]
@@ -108,6 +115,9 @@ async def test_generate_image_tool_stores_artifact_and_source_images(
     assert len(fake.calls) == 2
     assert fake.calls[0]["aspect_ratio"] == "16:9"
     assert fake.calls[0]["image_size"] == "2K"
+    for call in fake.calls:
+        snapshot = Path(call["reference_images"][0])
+        assert snapshot != ref and not snapshot.exists()
 
 
 @pytest.mark.asyncio
@@ -132,7 +142,7 @@ async def test_generate_image_tool_selects_aihubmix_provider(
     FakeImageClient.instances = []
     monkeypatch.setattr(
         "nanobot.agent.tools.image_generation.get_image_gen_provider",
-        lambda name: FakeImageClient if name == "aihubmix" else None,
+        lambda name, connection: FakeImageClient if name == "aihubmix" else None,
     )
     tool = ImageGenerationTool(
         workspace=tmp_path,
@@ -165,7 +175,7 @@ def test_image_generation_tool_passes_provider_proxy_to_client(
     FakeImageClient.instances = []
     monkeypatch.setattr(
         "nanobot.agent.tools.image_generation.get_image_gen_provider",
-        lambda name: FakeImageClient if name == "openai_codex" else None,
+        lambda name, connection: FakeImageClient if name == "openai_codex" else None,
     )
     proxy = "http://127.0.0.1:23458"
     tool = ImageGenerationTool(
@@ -175,7 +185,8 @@ def test_image_generation_tool_passes_provider_proxy_to_client(
             provider="openai_codex",
             model="openai-codex/gpt-5.4",
         ),
-        provider_configs={"openai_codex": ProviderConfig(proxy=proxy)},
+        provider_configs={"openai_codex": ProviderConfig(use_proxy=True)},
+        network=NetworkConfig(proxy=proxy),
     )
 
     client = tool._provider_client()
@@ -206,7 +217,7 @@ async def test_generate_image_tool_allows_ollama_without_api_key(
     FakeImageClient.instances = []
     monkeypatch.setattr(
         "nanobot.agent.tools.image_generation.get_image_gen_provider",
-        lambda name: FakeImageClient if name == "ollama" else None,
+        lambda name, connection: FakeImageClient if name == "ollama" else None,
     )
     tool = ImageGenerationTool(
         workspace=tmp_path,
@@ -258,6 +269,139 @@ async def test_generate_image_tool_rejects_reference_outside_workspace(tmp_path:
         provider_config=ProviderConfig(api_key="sk-or-test"),
     )
 
-    result = await tool.execute(prompt="edit", reference_images=[str(outside)])
+    with file_access_turn("images", project_path=tmp_path):
+        result = await tool.execute(prompt="edit", reference_images=[str(outside)])
 
     assert "reference_images must be inside the workspace" in result
+
+
+@pytest.mark.asyncio
+async def test_image_references_follow_live_grants(tmp_path, monkeypatch):
+    set_config_path(tmp_path / "config.json")
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    ref = chosen / "ref.png"
+    ref.write_bytes(PNG_BYTES)
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(PNG_BYTES)
+    alias = chosen / "alias.png"
+    alias.write_bytes(PNG_BYTES)
+    # Windows sandbox cannot create hard links. Simulate a second link in stat.
+    original_stat = Path.stat
+
+    def linked_stat(self, *args, **kwargs):
+        info = original_stat(self, *args, **kwargs)
+        if self == alias and kwargs.get("follow_symlinks", True):
+            return SimpleNamespace(st_mode=info.st_mode, st_nlink=2)
+        return info
+
+    monkeypatch.setattr(Path, "stat", linked_stat)
+    sends = []
+
+    class RevokingClient(FakeImageClient):
+        async def generate(self, **kwargs):
+            snapshot = Path(kwargs["reference_images"][0])
+            assert snapshot != ref and snapshot.read_bytes() == PNG_BYTES
+            sends.append(snapshot)
+            set_live_local_file_scope("images", (chosen / "new",), False)
+            return await super().generate(**kwargs)
+
+    (chosen / "new").mkdir()
+    monkeypatch.setattr(
+        "nanobot.agent.tools.image_generation.get_image_gen_provider",
+        lambda name, connection: RevokingClient,
+    )
+    tool = ImageGenerationTool(
+        workspace=tmp_path,
+        config=ImageGenerationToolConfig(enabled=True, max_images_per_turn=2),
+        provider_config=ProviderConfig(api_key="sk-or-test"),
+    )
+    scope = {"mode": "chosen_folders", "roots": [str(chosen)]}
+    with file_access_turn("images", project_path=tmp_path, file_access_scope=scope):
+        for path in [str(secret), "../secret.png", "alias.png"]:
+            result = await tool.execute(prompt="edit", reference_images=[path])
+            assert result.startswith("Error:")
+        assert not sends
+        result = await tool.execute(prompt="edit", reference_images=["ref.png"], count=2)
+        assert result.startswith("Error:")
+        assert len(sends) == 1 and not sends[0].exists()
+    assert (await tool.execute(prompt="edit", reference_images=[str(ref)])).startswith("Error:")
+    assert len(sends) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://host.example/ref.png?token=secret",
+        "file:///private.png",
+        "//host/share/image.png",
+        r"\\host\share\ref.png",
+        PNG_DATA_URL,
+        "test.png:hidden",
+    ],
+)
+async def test_nonlocal_references_are_rejected_and_redacted(tmp_path, monkeypatch, reference):
+    FakeImageClient.instances = []
+    monkeypatch.setattr(
+        "nanobot.agent.tools.image_generation.get_image_gen_provider",
+        lambda name, connection: FakeImageClient,
+    )
+    tool = ImageGenerationTool(
+        workspace=tmp_path,
+        config=ImageGenerationToolConfig(enabled=True),
+        provider_config=ProviderConfig(api_key="sk-or-test"),
+    )
+    params = {"prompt": "edit", "reference_images": [reference]}
+    assert reference not in str(tool.permission_request(params).redacted_parameters)
+    with file_access_turn(
+        "images", project_path=tmp_path, file_access_scope={"mode": "full_file_access"}
+    ):
+        result = await tool.execute(**params)
+    assert result.startswith("Error:") and reference not in result
+    assert not FakeImageClient.instances[0].calls
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        {"enabled": False, "provider": "openrouter"},
+        {"enabled": True},
+        {"enabled": True, "provider": "openrouter", "model": ""},
+        {"enabled": True, "provider": "aihubmix"},
+        {"enabled": True, "provider": "unconfigured"},
+        {"enabled": True, "provider": "ollama"},
+        {"enabled": True, "provider": "openai_codex"},
+    ],
+)
+def test_no_implicit_image_endpoint_or_credentials(tmp_path, image):
+    config = Config.model_validate(
+        {
+            "tools": {"imageGeneration": image},
+            "providers": {"openrouter": {"apiKey": "fake"}},
+        }
+    )
+    assert build_image_tools(SimpleNamespace(workspace=tmp_path), config) == ()
+
+
+def test_image_connection_is_explicit_and_isolated(tmp_path):
+    config = Config.model_validate(
+        {
+            "tools": {"imageGeneration": {"enabled": True, "provider": "openrouter"}},
+            "providers": {
+                "openrouter": {"apiKey": "fake"},
+                "ollama": {"apiBase": "http://localhost:11434/v1"},
+            },
+        }
+    )
+    loop = SimpleNamespace(workspace=tmp_path)
+    (tool,) = build_image_tools(loop, config)
+    config.tools.image_generation.provider = "ollama"
+    config.providers.openrouter.api_key = "changed"
+    assert tool.provider_configs.keys() == {"openrouter"}
+    assert tool.provider_configs["openrouter"].api_key == "fake"
+    approval = classify_tool(tool, tool.name, {"prompt": "do not expose me"})
+    assert approval.hard_approval and approval.data_leaving_device == ("openrouter",)
+    assert "do not expose me" not in repr(approval)
+    (local,) = build_image_tools(loop, config)
+    assert local.provider_configs.keys() == {"ollama"}

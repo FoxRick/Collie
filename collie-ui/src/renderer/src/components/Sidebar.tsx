@@ -71,6 +71,7 @@ export default function Sidebar({
   const [accountSignedIn, setAccountSignedIn] = useState<boolean | null>(null)
   useEffect(() => {
     let cancelled = false
+    if (window.account?.authenticatedPilot) return
     window.account?.getState?.()
       .then((state) => { if (!cancelled) setAccountSignedIn(Boolean(state?.signedIn)) })
       .catch(() => { if (!cancelled) setAccountSignedIn(false) })
@@ -293,7 +294,7 @@ export default function Sidebar({
         </button>
       </div>
 
-      <div className="mx-4 mb-3 flex gap-2">
+      <div className="sidebar-chat-actions mx-4 mb-3 flex gap-2">
       <button
         type="button"
         onClick={onNewChat}
@@ -335,115 +336,117 @@ export default function Sidebar({
           />
       </div>
 
-      <nav className="sidebar-primary px-3" aria-label="Primary navigation">
-        {accountSignedIn === true && (
-          <button type="button" className={`sidebar-nav-item ${activeView === 'shared' ? 'is-active' : ''}`} onClick={() => onNavigate('shared')}>
-            <Users size={16} /> <span>Shared conversations</span>
-          </button>
-        )}
-        {primaryItems.map(({ key, label, icon: Icon }) => (
+      <div className="sidebar-navigation">
+        <nav className="sidebar-primary px-3" aria-label="Primary navigation">
+          {accountSignedIn === true && (
+            <button type="button" className={`sidebar-nav-item ${activeView === 'shared' ? 'is-active' : ''}`} aria-current={activeView === 'shared' ? 'page' : undefined} onClick={() => onNavigate('shared')}>
+              <Users size={16} /> <span>{t('sidebar.shared')}</span>
+            </button>
+          )}
+          {primaryItems.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onNavigate(key)}
+              className={`sidebar-nav-item ${activeView === key ? 'is-active' : ''}`}
+              title={label}
+              aria-current={activeView === key ? 'page' : undefined}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {/* Fixed context row: General Chat anchors the chat area and must not
+            scroll away with the conversation list below it. */}
+        <div className="sidebar-context-wrap px-3">
           <button
-            key={key}
             type="button"
-            onClick={() => onNavigate(key)}
-            className={`sidebar-nav-item ${activeView === key ? 'is-active' : ''}`}
-            title={label}
-            aria-current={activeView === key ? 'page' : undefined}
+            className={`sidebar-context-row ${!workspace && activeView === 'chat' ? 'is-active' : ''}`}
+            onClick={() => onProjectChange('')}
+            aria-current={!workspace && activeView === 'chat' ? 'page' : undefined}
           >
-            <Icon size={17} />
-            <span>{label}</span>
+            <MessageCircle size={15} />
+            <span>{ui("General Chat")}</span>
           </button>
-        ))}
-      </nav>
+        </div>
 
-      {/* Fixed context row: General Chat anchors the chat area and must not
-          scroll away with the conversation list below it. */}
-      <div className="sidebar-context-wrap px-3">
-        <button
-          type="button"
-          className={`sidebar-context-row ${!workspace && activeView === 'chat' ? 'is-active' : ''}`}
-          onClick={() => onProjectChange('')}
-          aria-current={!workspace && activeView === 'chat' ? 'page' : undefined}
-        >
-          <MessageCircle size={15} />
-          <span>{ui("General Chat")}</span>
-        </button>
-      </div>
-
-      <nav className="sidebar-conversation-nav flex-1 overflow-y-auto px-3" aria-label="Conversations">
-        {conversations.length > 0 && visible.length === 0 && (
-          <p className="px-2 py-6 text-center text-xs" style={{ color: 'var(--collie-text-sidebar-muted)' }}>
-            {t('sidebar.noMatches')}
-          </p>
-        )}
-        {pinnedConversations.length > 0 ? (
-          <section className="sidebar-chat-group" aria-labelledby="sidebar-pinned-label">
-            <div id="sidebar-pinned-label" className="sidebar-nested-label">{ui("Pinned")}</div>
+        <nav className="sidebar-conversation-nav flex-1 overflow-y-auto px-3" aria-label="Conversations">
+          {conversations.length > 0 && visible.length === 0 && (
+            <p className="px-2 py-6 text-center text-xs" style={{ color: 'var(--collie-text-sidebar-muted)' }}>
+              {t('sidebar.noMatches')}
+            </p>
+          )}
+          {pinnedConversations.length > 0 ? (
+            <section className="sidebar-chat-group" aria-labelledby="sidebar-pinned-label">
+              <div id="sidebar-pinned-label" className="sidebar-nested-label">{ui("Pinned")}</div>
+              <div className="sidebar-nested-conversations">
+                {conversationRows(pinnedConversations)}
+              </div>
+            </section>
+          ) : null}
+          <section className="sidebar-chat-group">
+            <div className="sidebar-nested-label">{ui("Recent chats")}</div>
             <div className="sidebar-nested-conversations">
-              {conversationRows(pinnedConversations)}
+              {conversationRows(generalConversations)}
+              {conversations.length === 0 ? (
+                <p className="sidebar-empty-copy">{t('sidebar.empty')}</p>
+              ) : null}
             </div>
           </section>
-        ) : null}
-        <section className="sidebar-chat-group">
-          <div className="sidebar-nested-label">{ui("Recent chats")}</div>
-          <div className="sidebar-nested-conversations">
-            {conversationRows(generalConversations)}
-            {conversations.length === 0 ? (
-              <p className="sidebar-empty-copy">{t('sidebar.empty')}</p>
-            ) : null}
-          </div>
-        </section>
 
-        <section className="sidebar-project">
-          <div className="sidebar-project-heading">
-            <div className="sidebar-section-label">{ui("Projects")}</div>
-            <button type="button" onClick={onAddProject}>
-              <FolderPlus size={12} /> {ui("New project")}
-            </button>
-          </div>
-          <div className="sidebar-project-list">
-            {projects.map((path) => {
-              const recent = projectConversations(path)
-              const expanded = expandedProjects.has(path)
-              return (
-                <div className="sidebar-project-group" key={path}>
-                  <div className="sidebar-project-header">
-                    <button
-                      type="button"
-                      className={`project-row ${path === workspace ? 'is-active' : ''}`}
-                      title={path}
-                      onClick={() => selectProject(path)}
-                    >
-                      <Folder size={13} />
-                      <span>
-                        <b>{path.split(/[\\/]/).filter(Boolean).at(-1) || path}</b>
-                        <small>{path}</small>
-                      </span>
-                    </button>
-                    {recent.length > 0 ? (
+          <section className="sidebar-project">
+            <div className="sidebar-project-heading">
+              <div className="sidebar-section-label">{ui("Projects")}</div>
+              <button type="button" onClick={onAddProject}>
+                <FolderPlus size={12} /> {ui("New project")}
+              </button>
+            </div>
+            <div className="sidebar-project-list">
+              {projects.map((path) => {
+                const recent = projectConversations(path)
+                const expanded = expandedProjects.has(path)
+                return (
+                  <div className="sidebar-project-group" key={path}>
+                    <div className="sidebar-project-header">
                       <button
                         type="button"
-                        className={`project-toggle ${expanded ? 'is-expanded' : ''}`}
-                        onClick={() => toggleProject(path)}
-                        aria-expanded={expanded}
-                        aria-label={`${expanded ? 'Collapse' : 'Expand'} ${path.split(/[\\/]/).filter(Boolean).at(-1) || path}`}
-                        title={expanded ? 'Collapse project chats' : 'Show project chats'}
+                        className={`project-row ${path === workspace ? 'is-active' : ''}`}
+                        title={path}
+                        onClick={() => selectProject(path)}
                       >
-                        <ChevronDown size={14} />
+                        <Folder size={13} />
+                        <span>
+                          <b>{path.split(/[\\/]/).filter(Boolean).at(-1) || path}</b>
+                          <small>{path}</small>
+                        </span>
                       </button>
+                      {recent.length > 0 ? (
+                        <button
+                          type="button"
+                          className={`project-toggle ${expanded ? 'is-expanded' : ''}`}
+                          onClick={() => toggleProject(path)}
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${path.split(/[\\/]/).filter(Boolean).at(-1) || path}`}
+                          title={expanded ? 'Collapse project chats' : 'Show project chats'}
+                        >
+                          <ChevronDown size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                    {expanded && recent.length > 0 ? (
+                      <div className="sidebar-nested-conversations">
+                        {conversationRows(recent)}
+                      </div>
                     ) : null}
                   </div>
-                  {expanded && recent.length > 0 ? (
-                    <div className="sidebar-nested-conversations">
-                      {conversationRows(recent)}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      </nav>
+                )
+              })}
+            </div>
+          </section>
+        </nav>
+      </div>
 
       <div className="sidebar-footer">
         <button
@@ -456,12 +459,12 @@ export default function Sidebar({
         >
           {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
-        <button type="button" onClick={() => setFeedbackOpen(true)}
+        {!window.account?.authenticatedPilot && <button type="button" onClick={() => setFeedbackOpen(true)}
           className="sidebar-feedback sidebar-footer-row mx-4 mb-2 flex items-center gap-2 px-3 py-2.5 text-sm transition"
           title={ui("Submit Feedback")} aria-label={ui("Submit Feedback")} aria-haspopup="dialog">
           <MessageCircle size={16} aria-hidden="true" />
           <span>{ui("Submit Feedback")}</span>
-        </button>
+        </button>}
         <button
           onClick={() => onNavigate('settings')}
           className={`sidebar-settings sidebar-footer-row mx-4 mb-4 flex items-center gap-2 px-3 py-2.5 text-sm transition ${activeView === 'settings' ? 'is-active' : ''}`}

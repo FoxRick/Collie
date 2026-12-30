@@ -59,11 +59,19 @@ from loguru import logger
 from websockets.asyncio.server import ServerConnection, serve
 
 from collie_core.db import CollieDB, collie_home
+from collie_core.engine.attachments import DEFAULT_WEBUI_INGRESS_POLICY, store_inbound_attachments
+from collie_core.engine.file_access import (
+    WorkspaceScopeError,
+    set_live_local_file_scope,
+    validate_local_file_access_scope_payload,
+)
+from collie_core.engine.metadata import engine_info
 from collie_core.ipc.command_support import _bounded_list_limit
 from collie_core.ipc.commands import (
     AgentCommands,
     BrowserCommands,
     CollaborationCommands,
+    ComputerCommands,
     ConnectorCommands,
     CrossSessionCommands,
     FileCommands,
@@ -85,13 +93,6 @@ from collie_core.permissions.models import Risk
 from collie_core.providers.storage import legacy_oauth_data_root
 from collie_core.session_identity import desktop_session_key
 from collie_core.voice import LocalVoiceService, VoiceInputError
-from nanobot.security.workspace_access import (
-    WorkspaceScopeError,
-    set_live_local_file_scope,
-    validate_local_file_access_scope_payload,
-)
-from nanobot.webui.attachment_ingress import store_inbound_attachments
-from nanobot.webui.ingress_policy import DEFAULT_WEBUI_INGRESS_POLICY
 
 __all__ = ["CollieIPCServer"]
 
@@ -199,6 +200,7 @@ class CollieIPCServer(
     CrossSessionCommands,
     ProviderCommands,
     BrowserCommands,
+    ComputerCommands,
     ConnectorCommands,
     FileCommands,
     TemporaryChatCommands,
@@ -246,7 +248,9 @@ class CollieIPCServer(
         command_catalog: Callable[[], dict[str, Any]] | None = None,
         command_requires_approval: Callable[[str], bool] | None = None,
         session_target: Callable[[str], tuple[str, str]] | None = None,
-        conversation_deleter: Callable[[str], None] | None = None,
+        conversation_deleter: Callable[[str], Awaitable[None] | None] | None = None,
+        clear_engine_history: Callable[..., Awaitable[None]] | None = None,
+        profile_owner: Any = None,
         on_set_approval_preset: Callable[[str], None] | None = None,
         legacy_oauth_root: Path | None = None,
         token: str | None = None,
@@ -286,7 +290,10 @@ class CollieIPCServer(
         self._command_catalog = command_catalog
         self._command_requires_approval = command_requires_approval
         self._session_target = session_target
+        self.native_control = None
         self._conversation_deleter = conversation_deleter
+        self._clear_engine_history = clear_engine_history
+        self._profile_owner = profile_owner
         self._on_set_approval_preset = on_set_approval_preset
         self._legacy_oauth_root = Path(legacy_oauth_root or legacy_oauth_data_root())
         self._token = token
@@ -310,6 +317,7 @@ class CollieIPCServer(
         self._oauth_generations: dict[str, int] = {}
         self._oauth_worker_tasks: set[asyncio.Task] = set()
         self.browser_service = None
+        self.computer_service = None
         self.approval_broker: Any = None
         self._voice = LocalVoiceService()
         from collie_core.cross_session import CrossSession
@@ -340,6 +348,8 @@ class CollieIPCServer(
         oauth_attempts = list(self._oauth_attempts.values())
         if self.browser_service is not None:
             await self.browser_service.close()
+        if self.computer_service is not None:
+            await self.computer_service.close()
         tasks = (
             list(self._chat_tasks.values())
             + list(self._background_tasks)
@@ -485,11 +495,15 @@ class CollieIPCServer(
 
     async def _handle_connection(self, connection: ServerConnection) -> None:
         self._clients.add(connection)
+        engine = engine_info()
+        if self.native_control is not None:
+            engine["capabilities"] = [*engine["capabilities"], "native_control"]
         await self._send(
             connection,
             {
                 "type": "ready",
                 "protocol": 1,
+                "engine": engine,
                 **phrase_for_state("startup"),
             },
         )
@@ -503,6 +517,7 @@ class CollieIPCServer(
                     pass
                 if kind in {
                     "browser_action",
+                    "computer_action",
                     "native_control",
                     "prepare_voice",
                     "transcribe",
@@ -557,7 +572,7 @@ class CollieIPCServer(
                 )
                 return
         handler = getattr(self, f"_cmd_{kind}", None)
-        if handler is None:
+        if handler is None or (kind == "native_control" and self.native_control is None):
             await self._send(
                 connection,
                 {
@@ -712,6 +727,10 @@ class CollieIPCServer(
             raise ValueError("That shopping item is no longer on your list.")
         return {"item_id": item_id, "checked": checked}
 
+    async def _cmd_get_usage_dashboard(self, connection: ServerConnection, frame: dict) -> dict:
+        """Return local aggregate counts only, independent of install reporting."""
+        return await asyncio.to_thread(self.db.usage_dashboard)
+
     async def _cmd_get_product_metrics(self, connection: ServerConnection, frame: dict) -> dict:
         """Only aggregate counts cross the main-process telemetry boundary."""
         return await asyncio.to_thread(self.db.product_metrics)
@@ -792,6 +811,7 @@ class CollieIPCServer(
         task = self._chat_tasks.pop(conv_id, None)
         if task is not None and not task.done():
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self._conversation_canceler is not None:
             try:
                 await self._conversation_canceler(conv_id)
@@ -809,9 +829,13 @@ class CollieIPCServer(
                 logger.exception("Failed to cancel approvals for deleted conversation")
         if self._conversation_deleter is not None:
             try:
-                self._conversation_deleter(conv_id)
-            except Exception:
-                logger.exception("Failed to delete session files for {}", conv_id)
+                deletion = self._conversation_deleter(conv_id)
+                if inspect.isawaitable(deletion):
+                    await deletion
+            except Exception as exc:
+                raise RuntimeError(
+                    "I could not clear this engine history for this chat. Please retry."
+                ) from exc
         self._prune_conversation_media(conv_id)
         # Drop the "Your things" index for this conversation (metadata only —
         # user deliverables stay on disk). Mirrors the _cmd_list_things fallback
@@ -824,6 +848,8 @@ class CollieIPCServer(
         except Exception:
             logger.exception("Failed to delete thing index for {}", conv_id)
         self.db.delete_conversation(conv_id)
+        if self._profile_owner is not None:
+            self._profile_owner.finish()
         return {"deleted": True}
 
     def _prune_conversation_media(self, conv_id: str) -> None:
@@ -903,25 +929,58 @@ class CollieIPCServer(
         """
         if not frame.get("confirm"):
             raise ValueError("Add confirm=true — this deletes everything I remember!")
-        try:
-            self.db.clear_all()
-        except Exception as error:
-            logger.exception("Clear-all stopped before filesystem deletion")
-            return {
-                "cleared": False,
-                "partial": False,
-                "database_cleared": False,
-                "filesystem_cleared": False,
-                "warnings": [
-                    {
-                        "scope": "database",
-                        "target": str(self.db.path),
-                        "error": f"{type(error).__name__}: {error}"[:500],
-                    }
-                ],
-            }
+        active = [task for task in self._chat_tasks.values() if not task.done()]
+        for task in active:
+            task.cancel()
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
 
-        warnings = self._wipe_stored_credentials()
+        committed = False
+
+        def clear_desktop():
+            nonlocal committed
+            if self._profile_owner is not None:
+                self._profile_owner.begin_clear(self.db)
+            try:
+                self.db.clear_all()
+            except Exception:
+                if self._profile_owner is not None:
+                    self._profile_owner.abort_clear(self.db)
+                raise
+            committed = True
+
+        warnings = []
+        try:
+            if self._profile_owner is not None:
+                await self._clear_engine_history(clear_desktop)
+            else:
+                clear_desktop()
+                if self._clear_engine_history is not None:
+                    await self._clear_engine_history()
+        except Exception as error:
+            if not committed:
+                logger.exception("Clear-all stopped before filesystem deletion")
+                return {
+                    "cleared": False,
+                    "partial": False,
+                    "database_cleared": False,
+                    "filesystem_cleared": False,
+                    "warnings": [
+                        {
+                            "scope": "database",
+                            "target": str(self.db.path),
+                            "error": f"{type(error).__name__}: {error}"[:500],
+                        }
+                    ],
+                }
+            warnings.append(
+                {
+                    "scope": "engine",
+                    "target": "chat history",
+                    "error": "Reopen Collie to finish removing chat history and recovery copies.",
+                }
+            )
+        warnings.extend(self._wipe_stored_credentials())
         filesystem_cleared = not warnings
         return {
             "cleared": filesystem_cleared,
@@ -967,7 +1026,7 @@ class CollieIPCServer(
         # Engine session history (the agent's working memory of chats).
         sessions_dir = home / "workspace" / "sessions"
         try:
-            session_paths = list(sessions_dir.glob("*.jsonl*"))
+            session_paths = [] if self._profile_owner else list(sessions_dir.glob("*.jsonl*"))
         except OSError as error:
             record(sessions_dir, error)
         else:
@@ -1093,7 +1152,7 @@ class CollieIPCServer(
         return self._messenger_manager
 
     async def _cmd_approve_pairing(self, connection: ServerConnection, frame: dict) -> dict:
-        from nanobot.pairing import approve_code
+        from collie_core.engine.services import approve_code
 
         code = str(frame.get("code") or "").strip().upper()
         result = approve_code(code)
@@ -1110,7 +1169,7 @@ class CollieIPCServer(
         }
 
     async def _cmd_deny_pairing(self, connection: ServerConnection, frame: dict) -> dict:
-        from nanobot.pairing import deny_code
+        from collie_core.engine.services import deny_code
 
         code = str(frame.get("code") or "").strip().upper()
         return {"denied": deny_code(code)}
@@ -1510,40 +1569,6 @@ class CollieIPCServer(
                 },
             )
             return
-        media_paths: list[str] = []
-        attachment_meta: list[dict[str, Any]] = []
-        if raw_attachments:
-            media_dir = collie_home() / "media" / "uploads"
-            media_dir.mkdir(parents=True, exist_ok=True)
-            media_paths, rejection = store_inbound_attachments(
-                raw_attachments,
-                media_dir=media_dir,
-                logger=logger,
-            )
-            if rejection:
-                await self._send(
-                    connection,
-                    {
-                        "type": "error",
-                        "id": frame.get("id"),
-                        "message": _ATTACHMENT_ERRORS.get(
-                            rejection, "I could not attach that file."
-                        ),
-                    },
-                )
-                return
-            for item, saved_path in zip(raw_attachments, media_paths, strict=False):
-                metadata = {
-                    "name": str(item.get("name") or Path(saved_path).name),
-                    "mime": str(item.get("mime") or "application/octet-stream"),
-                    "size": int(item.get("size") or 0),
-                    "path": saved_path,
-                }
-                preview_data_url = _safe_preview_data_url(item)
-                if preview_data_url is not None:
-                    metadata["preview_data_url"] = preview_data_url
-                attachment_meta.append(metadata)
-
         conv_id = str(frame.get("conversation_id") or "")
         project_path = str(frame.get("project_path") or "").strip() or None
         if project_path is not None:
@@ -1592,6 +1617,39 @@ class CollieIPCServer(
                 file_access_scope = {"mode": raw_mode}
                 if raw_mode == "chosen_folders":
                     file_access_scope["roots"] = [str(root) for root in roots]
+        media_paths: list[str] = []
+        attachment_meta: list[dict[str, Any]] = []
+        if raw_attachments:
+            media_dir = collie_home() / "media" / "uploads"
+            media_paths, rejection = store_inbound_attachments(
+                raw_attachments,
+                media_dir=media_dir,
+                logger=logger,
+            )
+            if rejection:
+                await self._send(
+                    connection,
+                    {
+                        "type": "error",
+                        "id": frame.get("id"),
+                        "message": _ATTACHMENT_ERRORS.get(
+                            rejection, "I could not attach that file."
+                        ),
+                    },
+                )
+                return
+            for item, saved_path in zip(raw_attachments, media_paths, strict=False):
+                metadata = {
+                    "name": str(item.get("name") or Path(saved_path).name),
+                    "mime": str(item.get("mime") or "application/octet-stream"),
+                    "size": int(item.get("size") or 0),
+                    "path": saved_path,
+                }
+                preview_data_url = _safe_preview_data_url(item)
+                if preview_data_url is not None:
+                    metadata["preview_data_url"] = preview_data_url
+                attachment_meta.append(metadata)
+
         created_conversation = conversation is None
         if conversation is None:
             conversation = self.db.create_conversation(project_path=project_path)

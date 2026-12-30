@@ -6,9 +6,6 @@ import asyncio
 from pathlib import Path
 
 import pytest
-
-from collie_core.db import CollieDB
-from collie_core.messengers import MESSENGERS, CollieBus, MessengerManager
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.outbound_events import (
     ProgressEvent,
@@ -16,7 +13,10 @@ from nanobot.bus.outbound_events import (
     StreamedResponseEvent,
     StreamEndEvent,
 )
-from nanobot.pairing import PAIRING_CODE_META_KEY
+from nanobot.pairing import PAIRING_CODE_META_KEY, approve_code, generate_code, revoke
+
+from collie_core.db import CollieDB
+from collie_core.messengers import MESSENGERS, CollieBus, MessengerManager
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +69,7 @@ class FakeChannel:
 
 async def _started_manager(db, monkeypatch, *, name="telegram"):
     manager = MessengerManager(db)
+    assert approve_code(generate_code(name, "42")) == (name, "42")
     manager.set_enabled(name, True)
     for key in MESSENGERS[name]["secrets"]:
         manager.set_secret(name, key, "sekrit")
@@ -121,7 +122,11 @@ def test_clear_local_connection_forgets_token_and_pairings(db) -> None:
     assert approve_code(code) == ("telegram", "42")
     assert is_approved("telegram", "42")
 
+    pending = generate_code("telegram", "777")
+    other = generate_code("discord", "555")
     manager.clear_local_connection("telegram")
+    assert approve_code(pending) is None
+    assert approve_code(other) == ("discord", "555")
 
     assert not manager.secrets_ok("telegram")
     assert not is_approved("telegram", "42")
@@ -210,7 +215,7 @@ async def test_dispatch_pairing_code_not_mirrored(db, monkeypatch) -> None:
             channel="telegram",
             chat_id="99",
             content="pairing code inside",
-            metadata={PAIRING_CODE_META_KEY: "ABCD-EFGH"},
+            metadata={PAIRING_CODE_META_KEY: generate_code("telegram", "99")},
         )
     )
     channel = manager.channels["telegram"]
@@ -335,6 +340,69 @@ async def test_deliver_requires_known_chat(db, monkeypatch) -> None:
     assert channel.sent[-1].content == "Morning!"
     assert channel.sent[-1].chat_id == "42"
     await manager.stop()
+
+
+async def test_revoked_private_chat_gets_no_queued_or_future_briefings(db, monkeypatch):
+    manager = await _started_manager(db, monkeypatch)
+    try:
+        db.set_setting("messengers.telegram.last_chat_id", "42")
+        channel = manager.channels["telegram"]
+        assert await manager.deliver("telegram", "queued before revocation")
+        assert revoke("telegram", "42")
+        assert not await manager.deliver("telegram", "queued after revocation")
+        await manager.dispatch(
+            OutboundMessage(
+                channel="telegram",
+                chat_id="42",
+                content="wrong recipient",
+                metadata={PAIRING_CODE_META_KEY: generate_code("telegram", "999")},
+            )
+        )
+        # Let the worker process everything before the still-authorized sentinel.
+        assert approve_code(generate_code("telegram", "77")) == ("telegram", "77")
+        await manager.dispatch(OutboundMessage(channel="telegram", chat_id="77", content="ok"))
+        await _wait_until(lambda: any(msg.content == "ok" for msg in channel.sent))
+        assert [(msg.chat_id, msg.content) for msg in channel.sent] == [("77", "ok")]
+    finally:
+        await manager.stop()
+
+
+async def test_telegram_username_pairing_uses_numeric_chat_without_live_messaging(db, monkeypatch):
+    from nanobot.channels.registry import load_channel_class
+
+    from collie_core.engine.outbound import load_channel_class as desktop_channel
+
+    sent = []
+
+    async def capture(self, msg):
+        sent.append(msg)
+
+    # Drive the installed channel's real pairing checks. Never start a bot.
+    monkeypatch.setattr(load_channel_class("telegram"), "send", capture)
+    bus = CollieBus()
+    channel = desktop_channel("telegram")({"enabled": True}, bus)
+    manager = MessengerManager(db)
+    manager.channels["telegram"] = channel
+    sender = "12345|synthetic_user"
+    assert not await channel._handle_message(
+        sender_id=sender, chat_id="12345", content="hello", is_dm=True
+    )
+    assert bus.inbound_size == 0
+    assert len(sent) == 1 and "Settings" in sent[0].content
+    code = sent[0].metadata[PAIRING_CODE_META_KEY]
+    assert manager.status()[0]["pending"] == [{"code": code, "sender_id": sender}]
+    assert approve_code(code) == ("telegram", sender)
+    assert await manager.confirm_pairing("telegram", sender)
+    assert sent[-1].chat_id == "12345"
+    assert db.get_setting("messengers.telegram.last_chat_id") == "12345"
+    assert await channel._handle_message(
+        sender_id=sender, chat_id="12345", content="hello", is_dm=True
+    )
+    assert (await bus.consume_inbound()).content == "hello"
+    assert revoke("telegram", sender)
+    assert not await manager.confirm_pairing("telegram", sender)
+    assert not channel.is_allowed(sender)
+    await bus.drain()
 
 
 async def test_deliver_never_targets_group_chats(db, monkeypatch) -> None:

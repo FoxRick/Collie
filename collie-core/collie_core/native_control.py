@@ -23,7 +23,7 @@ function Identity($w) {
 }
 function Supported($w) {
   $p = Get-Process -Id $w.Current.ProcessId
-  if (!($p.ProcessName -eq 'notepad' -and $w.Current.ClassName -eq 'Notepad' -and $w.Current.Name -eq 'Untitled - Notepad')) { return $false }
+  if (!($p.ProcessName -eq 'notepad' -and $w.Current.ClassName -eq 'Notepad' -and $w.Current.Name -cin @('Untitled - Notepad', '*Untitled - Notepad'))) { return $false }
   $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit')
   $editors = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
   return ($editors.Count -eq 1 -and !$editors.Item(0).Current.IsPassword -and $editors.Item(0).Current.IsEnabled)
@@ -41,7 +41,7 @@ $w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([int]$q.
 if (!$w -or !(Supported $w)) { throw 'The selected unsaved Notepad window is no longer available.' }
 $now = Identity $w
 foreach ($key in @('hwnd','pid','started','runtime','title')) {
-  if ([string]$now[$key] -cne [string]$q.target.$key) { throw 'The selected window changed. Select it again.' }
+  if ([string]($now[$key]) -cne [string]($q.target.$key)) { throw 'The selected window changed. Select it again.' }
 }
 # Classic Edit only: no menus, dialogs, buttons, password fields, Save or Send.
 $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit')
@@ -60,6 +60,7 @@ switch ($q.operation) {
  }
  'scroll' {
    $s = $e.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+   if (!$s.Current.VerticallyScrollable) { throw 'This editor cannot scroll vertically.' }
    $amount = [System.Windows.Automation.ScrollAmount]::SmallIncrement
    if ($q.direction -eq 'up') { $amount = [System.Windows.Automation.ScrollAmount]::SmallDecrement }
    $s.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,$amount)
@@ -133,6 +134,7 @@ class NativeControl:
         self.adapter = adapter or WindowsAdapter()
         self.selections: dict[str, Selection] = {}
         self.active: dict[str, asyncio.Task] = {}
+        self.pending: dict[str, object] = {}
 
     async def discover(self) -> dict[str, Any]:
         return await self.adapter.call({"operation": "discover"})
@@ -140,19 +142,26 @@ class NativeControl:
     async def select(self, conversation: str, target: dict[str, Any], scope: str) -> None:
         if scope != "unsaved_editor" or not conversation:
             raise ValueError("Choose a chat and the unsaved-editor scope.")
-        windows = (await self.discover())["windows"]
-        if target not in windows:
-            raise ValueError("The window changed. Refresh and select it again.")
         self.stop(conversation)
-        self.selections[conversation] = Selection(dict(target), scope)
+        token = self.pending[conversation] = object()
+        try:
+            windows = (await self.discover())["windows"]
+            if self.pending.get(conversation) is not token or target not in windows:
+                raise ValueError("The window changed. Refresh and select it again.")
+            self.selections[conversation] = Selection(dict(target), scope)
+        finally:
+            if self.pending.get(conversation) is token:
+                self.pending.pop(conversation)
 
     def stop(self, conversation: str) -> None:
+        self.pending.pop(conversation, None)
         self.selections.pop(conversation, None)
         task = self.active.get(conversation)
         if task is not None and task is not asyncio.current_task():
             task.cancel()
 
     def stop_all(self) -> None:
+        self.pending.clear()
         for conversation in tuple(self.selections):
             self.stop(conversation)
 
@@ -179,7 +188,8 @@ class NativeControl:
             try:
                 return await self._perform(context, operation, text, direction, selection)
             except asyncio.CancelledError:
-                self.stop(conversation)
+                if self.selections.get(conversation) is selection:
+                    self.stop(conversation)
                 raise
             finally:
                 self.active.pop(conversation, None)
@@ -223,5 +233,6 @@ class NativeControl:
         try:
             return await self.adapter.call(params)
         except BaseException:
-            self.stop(conversation)
+            if self.selections.get(conversation) is selection:
+                self.stop(conversation)
             raise

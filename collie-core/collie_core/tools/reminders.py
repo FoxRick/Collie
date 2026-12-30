@@ -11,9 +11,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from collie_core.db import CollieDB
+from collie_core.engine.tool_api import Tool, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk
 from collie_core.routines.schedule import validate_recurrence
-from nanobot.agent.tools.base import Tool, tool_parameters
 
 __all__ = ["RemindersTool", "bind_reminders_db"]
 

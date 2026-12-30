@@ -401,6 +401,9 @@ async def test_headless_parity_tool_registry(
     # Direct runtime build from the SAME settings — identical schemas must
     # produce the identical fingerprint the headless run recorded.
     home = tmp_path / "bench-home"
+    # run_one restores the caller's environment. The desktop constructor
+    # resolves its workspace independently of the injected database.
+    monkeypatch.setenv("COLLIE_HOME", str(home))
     db = CollieDB(home / "collie.db")
     from collie_core.runtime import CollieRuntime
 

@@ -1,4 +1,4 @@
-export type BootScreen = 'loading' | 'welcome' | 'app' | 'offline'
+export type BootScreen = 'loading' | 'welcome' | 'app' | 'offline' | 'recovery'
 
 export interface BootProbeState {
   screen: BootScreen
@@ -7,10 +7,10 @@ export interface BootProbeState {
 
 export interface BootProbeDependencies {
   getStatus: () => Promise<{ configured?: boolean }>
+  getRecoveryMessage?: () => Promise<string | undefined>
   injectSecrets: (generation: number) => Promise<number>
   configure: () => Promise<{ configured?: boolean }>
   wakeMessengers: () => Promise<unknown>
-  isConnected: () => boolean
   applyState: (state: BootProbeState) => void
 }
 
@@ -83,7 +83,10 @@ export class BootProbeController {
   private injectOnce(generation: number): Promise<number> {
     let injection = this.injectionByGeneration.get(generation)
     if (!injection) {
-      injection = this.dependencies.injectSecrets(generation)
+      injection = this.dependencies.injectSecrets(generation).catch((error) => {
+        this.injectionByGeneration.delete(generation)
+        throw error
+      })
       this.injectionByGeneration.set(generation, injection)
     }
     return injection
@@ -136,17 +139,21 @@ export class BootProbeController {
         return
       } catch {
         if (!this.isCurrent(generation)) return
+        if (this.dependencies.getRecoveryMessage) {
+          const message = await this.dependencies.getRecoveryMessage().catch(() => undefined)
+          if (!this.isCurrent(generation)) return
+          if (message) {
+            this.commit(generation, { screen: 'recovery', offlineMessage: message })
+            return
+          }
+        }
         if (attempt + 1 < this.maximumAttempts) await this.delay()
       }
     }
 
     if (!this.isCurrent(generation)) return
-    this.commit(
-      generation,
-      this.dependencies.isConnected()
-        ? { screen: 'welcome' }
-        : { screen: 'offline', offlineMessage: OFFLINE_MESSAGE }
-    )
+    // A live socket alone cannot tell us whether this profile needs setup.
+    this.commit(generation, { screen: 'offline', offlineMessage: OFFLINE_MESSAGE })
   }
 
   private delay(): Promise<void> {

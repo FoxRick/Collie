@@ -14,7 +14,7 @@
 **Goals**
 - Sign in on the website with **email+password** and **magic link** (both, one identity).
 - Account tab on the website: download Collie, change email, set password, enable 2FA (TOTP), delete account, see early-access status.
-- App sign-in via the system browser, "and get back to the app" (Codex/Claude pattern) — **no stack change**, Electron stays.
+- Require verified app sign-in via the system browser before starting the local runtime.
 - Transactional emails via **Resend** (hello@heycollie.com domain, already live with MX).
 - Download stays **open (not gated)** but **bot-safe** so bots can't burn bandwidth/limits.
 
@@ -31,7 +31,7 @@
 | Website | Cloudflare Worker `collie-website` (vinext), maintained in a separate repository |
 | Waitlist | `POST /api/early-access` → Supabase table `early_access` (email UNIQUE, source, created_at), per-IP rate-limit via KV (`early-access:<ip>`) |
 | Supabase | Already connected (anon key in Worker env) |
-| App | Electron desktop + Python `collie-core`, local SQLite settings, no auth, no network identity |
+| App | Electron desktop + Python `collie-core`, local SQLite settings, and account verification in Electron main |
 | Emails | **None sent today** — the waitlist API only inserts a row |
 
 ## 3. Auth model
@@ -89,16 +89,23 @@ Sign-in page (on `/account` when logged out): two tabs — **Email + password** 
 
 ## 6. App ↔ web sign-in (Electron, localhost callback)
 
-Claude-Desktop pattern, zero typing for the user:
+1. **Sign in** generates an S256 PKCE pair and a state nonce, and starts a listener on `127.0.0.1:8123`.
+2. Electron opens `https://heycollie.com/account/desktop` in the system browser with the challenge and state in the fragment. The verifier stays in Electron.
+3. The website requests a Supabase email link for the address entered. This supports existing accounts and email signup. The redirect is the fixed loopback callback with the attempt's state.
+4. The user opens the email link on the same computer. Supabase verifies the link and appends a code to the callback. Electron checks the state and exchanges the code with its verifier.
+5. Electron verifies the session and confirmed email with Supabase Auth and
+   saves the session using OS-backed secure storage before showing success.
+6. Cancelling or waiting five minutes closes the listener. The next attempt
+   opens a new browser handoff.
 
-1. Settings → **Sign in** → app generates PKCE verifier, starts a local HTTP listener on `127.0.0.1:<random-port>`.
-2. App opens the system browser (`shell.openExternal`) to the Supabase authorize URL with `redirect_to=http://127.0.0.1:<port>/callback` (plus `collie://auth/callback` custom protocol as fallback on macOS/Windows).
-3. User signs in with password **or** magic link in the browser.
-4. Browser redirects to `127.0.0.1:<port>/callback?code=...` → app exchanges code + verifier → session tokens.
-5. App stores tokens with `safeStorage`, Settings now shows signed-in state (email, Sign out). No data leaves the machine — the session is just identity.
-6. Timeout after ~5 min → "Sign-in didn't finish, try again."
+At launch, Electron verifies the saved session or shows sign-in at the app
+root. While signed in, Electron uses the verified access token until its
+expiry and attempts to refresh it in advance. Sign-out or expiry without a
+successful refresh closes the core connection, stops the runtime, and returns
+the app to sign-in. Session tokens are held in Electron main. Local chats,
+settings, and provider credentials continue to use the existing profile.
 
-**App-side changes (Windows machine, later phase):** settings UI (sign in/out), localhost listener + PKCE, secure token storage, session refresh. No app-stack change — **Tauri is not on the table**; the pattern is identical either way, so this spec is stack-neutral.
+The desktop flow requires an email template that preserves Supabase's PKCE confirmation link and a Supabase redirect configuration that accepts the fixed loopback URL with its state query. Release the website route before publishing a desktop build that opens it.
 
 ## 7. Bot-safe download (open, not gated)
 

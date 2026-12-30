@@ -258,11 +258,11 @@ async def test_travel_packing_list() -> None:
 
 async def test_home_documents_presentations_stubs() -> None:
     home = await SmartHomeTool().execute(action="lights", request="off")
-    assert "Settings → Services" in home
+    assert "Connections" in home
     docs = await DocumentsTool().execute(action="find", query="taxes")
-    assert "Settings → Services" in docs
+    assert "Connections" in docs
     slides = await PresentationsTool().execute(action="create", topic="Q3")
-    assert "Settings → Services" in slides
+    assert "Connections" in slides
 
 
 async def test_presentations_outline_works_offline() -> None:

@@ -14,8 +14,7 @@ from typing import Any
 
 from loguru import logger
 
-from nanobot.bus.events import InboundMessage
-from nanobot.bus.queue import MessageBus
+from collie_core.engine.outbound import InboundMessage, MessageBus
 
 __all__ = ["CollieBus"]
 

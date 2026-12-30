@@ -1,6 +1,12 @@
 # Native editor control (experimental)
 
-Private desktop chats can select a supported unsaved classic Notepad window in
+This developer experiment is **off by default**. On Windows, set
+`COLLIE_EXPERIMENTAL_NATIVE_CONTROL=1` in the application launch environment
+and restart the core to opt in. Without it the core omits the tool, rejects
+native commands and advertises no editor capability, so the panel stays hidden.
+This feature has not passed real editor and packaged application acceptance.
+
+With the experiment enabled, private desktop chats can select a supported unsaved classic Notepad window in
 the chat's **Use a local Notepad window** panel. Selection authorizes only that
 window's editor and stays in process memory. It expires on Stop, window identity
 failure, worker failure, core restart, or loss of all desktop IPC connections.
@@ -8,10 +14,11 @@ No account, database migration, extra package, or engine change is required.
 
 ## Supported scope
 
-- Discover English windows titled `Untitled - Notepad`, process `notepad`,
+- Discover English windows titled `Untitled - Notepad` or `*Untitled - Notepad`, process `notepad`,
   window class `Notepad`, with exactly one enabled non-password classic `Edit`
   control. Modern windows without that editor are excluded before selection.
-  Select an exact returned identity in a private chat.
+  Select an exact returned identity in a private chat. After a title change,
+  discover the editor again and explicitly reselect it.
 - Observe returns editor class and availability only, without reading document
   text, descendant names, clipboard, password values or screenshots.
 - Focus and semantic `click` call the sole classic `Edit` control's `SetFocus`.
@@ -69,8 +76,7 @@ The actual Windows worker's discovery smoke check returned successfully with
 zero supported windows on the development machine. Focus, type and scroll have
 not been verified against a real supported editor; packaged-app acceptance is
 still required. Many multiline editors expose read-only TextPattern and will
-refuse typing by design. Renderer TypeScript checking passed; no full build or
-broad test suite was run.
+refuse typing by design.
 
 ## Adapter API references
 

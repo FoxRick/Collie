@@ -29,8 +29,8 @@ let secureStorageKnown: boolean | null = null
  * Defensive safeStorage probe: on some Linux setups (no keyring bus, or a
  * broken keyring daemon) `isEncryptionAvailable()` throws instead of
  * returning false. Never throw from the storage path — treat as unavailable
- * and let the UI explain. Cached so the probe (which can block) runs at
- * most once per process.
+ * and let the UI explain. Cache the potentially blocking probe between
+ * explicit account sign-in attempts.
  *
  * Linux additionally rejects the `basic_text` backend: without a keyring
  * daemon Electron "encrypts" with a hardcoded password shipped in the
@@ -42,7 +42,8 @@ export function secureStorageAvailable(): boolean {
     try {
       let available = safeStorage.isEncryptionAvailable()
       if (available && process.platform === 'linux') {
-        available = safeStorage.getSelectedStorageBackend() !== 'basic_text'
+        const backend = safeStorage.getSelectedStorageBackend()
+        available = backend !== 'basic_text' && backend !== 'unknown'
       }
       secureStorageKnown = available
     } catch {
@@ -56,7 +57,7 @@ export function resetSecretsConsumption(): void {
   secretsConsumed = false
 }
 
-/** Test hook: drop the cached probe result so a fresh environment is re-read. */
+/** Recheck after a user unlocks the OS keyring or returns from the browser. */
 export function resetSecureStorageCache(): void {
   secureStorageKnown = null
 }

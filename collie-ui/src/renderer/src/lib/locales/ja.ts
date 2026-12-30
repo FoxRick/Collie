@@ -7,6 +7,7 @@ export const ja: Partial<Record<keyof typeof en, string>> = {
 
   'sidebar.newChat': '新しいチャット',
   'sidebar.searchPlaceholder': 'チャットをクンクン探す...',
+  'sidebar.shared': '共有した会話',
   'sidebar.searchLabel': '会話を検索',
   'sidebar.empty': 'まだ何もないよ！チャットを始めよう — 全部聞くよ。',
   'sidebar.noMatches': '見つからなかった — 鼻が空振りだったよ。',
