@@ -2,7 +2,7 @@
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import React from 'react'
-import type { CollieEvent } from '../src/renderer/src/lib/ipc'
+import type { CollieEvent, CollieMessage } from '../src/renderer/src/lib/ipc'
 import App from '../src/renderer/src/App'
 import { setRuntimeAccess } from '../src/main/runtime-access'
 import { coreSend, onCoreEvent, stopCoreBroker } from '../src/main/core-client'
@@ -38,11 +38,11 @@ it.runIf(process.env.COLLIE_TEST_PORT)('sends and displays a real offline core t
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   let streamed = ''
-  let final = ''
+  let final: CollieMessage | undefined
   const off = onCoreEvent(raw => {
     const event = raw as CollieEvent
     if (event.type === 'delta') streamed += event.text
-    if (event.type === 'message' && event.message.role === 'assistant') final = event.message.content
+    if (event.type === 'message' && event.message.role === 'assistant') final = event.message
   })
   try {
     root.render(<App />)
@@ -55,8 +55,12 @@ it.runIf(process.env.COLLIE_TEST_PORT)('sends and displays a real offline core t
     send.click()
     await vi.waitFor(() => {
       expect(streamed).toBe(reply)
-      expect(final).toBe(reply)
-      expect(container.textContent).toContain(reply)
+      expect(final?.content).toBe(reply)
+      // The streaming preview can already contain the entire reply before
+      // React receives the final message. Only a saved row has its source ID.
+      const row = document.getElementById(`source-${final?.id}`)
+      expect(row, 'Missing settled assistant message').not.toBeNull()
+      expect(row?.textContent).toContain(reply)
     }, { timeout: 10000 })
   } finally {
     root.unmount()

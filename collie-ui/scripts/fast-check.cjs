@@ -17,6 +17,7 @@ if (!python) throw Error('Set up a test environment following collie-core/README
 if (!['quick', 'pr', 'full', 'renderer', 'soak'].includes(tier)) throw Error('Unknown test tier')
 
 const focused = [
+  'scripts/offline-network.test.ts',
   'src/renderer/src/App.account.test.tsx', 'src/main/python-account.test.ts',
   'scripts/installer.test.ts', 'scripts/windows-python-size.test.ts', 'scripts/benchmark-packaged-core.test.ts'
 ]
@@ -77,7 +78,8 @@ async function backend() {
   await run('boundary', python, ['../tools/check_engine_boundary.py'], core)
   await run('pytest', python, ['-I', '../tools/offline_pytest.py', '-q', ...(tier === 'full' ? ['tests'] : [
     'tests/collie/test_ipc.py', 'tests/collie/test_ipc_contract.py', 'tests/collie/test_ipc_startup.py',
-    'tests/collie/test_permission_operations.py', 'tests/collie/test_provider_configuration.py'
+    'tests/collie/test_permission_operations.py', 'tests/collie/test_provider_configuration.py',
+    'tests/tools/test_offline_network.py'
   ])], core)
 }
 
