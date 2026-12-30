@@ -117,10 +117,11 @@ are welcome too — but the normal path never requires them.
 
 **🧩 Connectors & services**
 
-- **Five official connectors are available to connect in alpha**: Notion,
-  Linear, Todoist, Atlassian, and Airtable
-- A curated connector catalogue — every other entry honestly labeled
-  *Coming soon* until it passes real-account verification
+- The [connector catalogue](collie-core/collie_core/connectors/catalog.py)
+  includes Notion, Linear, Todoist, Atlassian and Airtable. Some sign-in
+  options require secure credential storage on your device.
+- An alpha label means you can try setup. Check the connection status
+  after signing in to see which tools your account can use.
 - A flexible connection model (recipes → definitions → connections) that can
   add compatible MCP servers without a Collie release
 - Google and Microsoft service bundles in progress
@@ -171,7 +172,7 @@ are welcome too — but the normal path never requires them.
 | **📦 Your things, in one place** | Every deliverable lands in a reviewable "Your things" panel, named in plain language. |
 | **✨ Sees you thinking** | Skeleton streaming, quick-recap cards, and the "remember" pill keep you oriented. |
 | **📝 Agents, skills & routines as files** | Specialist agents, skills, and routines are plain-text files you can read, edit, and share — no programming required. |
-| **🧩 Connect the services you use** | Five official connectors are available to connect in alpha (Notion, Linear, Todoist, Atlassian, Airtable); every other catalogue entry stays labeled **Coming soon** until it passes verification. |
+| **🧩 Connect the services you use** | Explore the catalogue and check which tools are available after connecting an account. See [connection support and verification](docs/product/features/connectors.md). |
 | **📱 Collie on your phone** | Talk to Collie from Telegram, wherever you are. WhatsApp, Slack, and Discord companions are designed and on the way. |
 | **📁 Everyday tools built in** | Files, weather, reminders, memory, and more — local capabilities that work without extra accounts. |
 | **🔁 Stays current** | Rollback-safe built-in updates arrive in the app, no reinstalls. |
@@ -327,9 +328,8 @@ Honest status of what's next:
   panel; one-tap undo for file changes; per-folder file consent; collapsible
   sidebar; subagent observability; skeleton streaming, quick-recap cards, and
   the remember pill; the Border Collie companion; onboarding (paste-key connect
-  + models.dev catalogue + starter conversation); five connectors (Notion,
-  Linear, Todoist, Atlassian, Airtable); Telegram messenger; optional Collie
-  account sign-in (identity only, browser magic-link); in-app feedback.
+  + models.dev catalogue + starter conversation), the connector catalogue,
+  Telegram messenger, Collie account sign-in and in-app feedback.
 - **In progress (gated / not yet available to users):** a hosted "Collie AI"
   managed model route (implemented, disabled by default, pilot only — no
   public endpoint yet); requester-owned shared sessions across computers
