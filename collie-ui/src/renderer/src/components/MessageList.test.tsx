@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { collieClient } from '../lib/ipc'
 import MessageList from './MessageList'
 
 beforeAll(() => {
@@ -118,4 +119,90 @@ describe('MessageList streaming output', () => {
 
     act(() => root.unmount())
   })
+})
+
+it('bounds source jumps, pages both ways and returns focus to the latest transcript', () => {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const messages = Array.from({ length: 1000 }, (_, i) => ({
+    id: String(i), role: 'user' as const, conversation_id: 'fixture',
+    content: 'Message ' + i, created_at: '2026-08-01T00:00:00Z'
+  }))
+  const rows = (): number => container.querySelectorAll('[id^="source-"]').length
+  const click = (text: string): void => {
+    const control = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(text))
+    expect(control).toBeDefined()
+    act(() => control!.click())
+  }
+  try {
+    act(() => root.render(<MessageList messages={messages} streamText="" />))
+    expect(rows()).toBe(40)
+    expect(container.querySelector('#source-999')).not.toBeNull()
+    click('Dig up')
+    expect(document.activeElement?.id).toBe('source-959')
+    expect(rows()).toBe(40)
+    act(() => { window.dispatchEvent(new CustomEvent('collie-source-message', { detail: '4' })) })
+    expect(document.activeElement?.id).toBe('source-4')
+    expect(rows()).toBe(40)
+    act(() => root.render(<MessageList messages={messages} streamText="Live answer" streaming />))
+    expect(container.textContent).not.toContain('Live answer')
+    click('newer messages')
+    expect(document.activeElement?.id).toBe('source-40')
+    click('Jump to latest')
+    expect(document.activeElement).toBe(container.querySelector('.chat-transcript'))
+    expect(rows()).toBe(40)
+    expect(container.querySelector('#source-999')).not.toBeNull()
+    expect(container.textContent).toContain('Live answer')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+  }
+})
+
+it.each(['settled', 'streaming'])('keeps a pending %s shopping update and its result across pages', async (state) => {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const streaming = state === 'streaming'
+  const card = {
+    card_type: 'shopping_list',
+    card_data: { categories: { Pantry: [{ id: 'oats', name: 'Oats' }] } }
+  }
+  const messages = Array.from({ length: 80 }, (_, i) => ({
+    id: String(i), role: 'assistant' as const, conversation_id: 'fixture',
+    content: '', created_at: '2026-08-01T00:00:00Z',
+    ...(i === 79 && !streaming ? card : {})
+  }))
+  let finish!: () => void
+  const command = vi.spyOn(collieClient, 'command').mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+  const earlier = (): void => act(() => container.querySelector<HTMLButtonElement>('[role="log"] > button')!.click())
+  const latest = (): void => act(() => container.querySelector<HTMLButtonElement>('.chat-jump-latest')!.click())
+  try {
+    act(() => root.render(
+      <MessageList messages={messages} streamText="" streaming={streaming} cardPreview={streaming ? card : null} />
+    ))
+    const box = container.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+    act(() => box.click())
+    earlier()
+    expect(box.closest('[hidden]')).not.toBeNull()
+    latest()
+    act(() => container.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click())
+    expect(command).toHaveBeenCalledOnce()
+    expect(box.disabled).toBe(true)
+    expect(box.closest('[hidden]')).toBeNull()
+    earlier()
+    await act(async () => finish())
+    latest()
+    expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(1)
+    expect(container.querySelector('[role="checkbox"]')).toBe(box)
+    expect(box.getAttribute('aria-checked')).toBe('true')
+    expect(command).toHaveBeenCalledOnce()
+    act(() => root.render(<MessageList key="other" messages={[]} streamText="" />))
+    expect(container.querySelector('[role="checkbox"]')).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    command.mockRestore()
+    container.remove()
+  }
 })

@@ -1,6 +1,6 @@
 import { useEngine } from '../lib/engine'
 import { supports, commandCapability, slashCapability } from '../../../shared/engine'
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import {
   collieClient,
   type AttachmentDraft,
@@ -29,12 +29,8 @@ import CollieFace from '../components/CollieFace'
 import InteractiveColliePortrait from '../components/InteractiveColliePortrait'
 import ThingPanel from '../components/things/ThingPanel'
 import ThingsToggle from '../components/things/ThingsToggle'
+// Keep model setup and recovery available as soon as chat renders.
 import SettingsScreen from './SettingsScreen'
-import AgentsScreen from './AgentsScreen'
-import SkillsScreen from './SkillsScreen'
-import RoutinesScreen from './RoutinesScreen'
-import ConnectorsScreen from './ConnectorsScreen'
-import SharedWorkspace from './SharedWorkspace'
 import type { AppView } from '../lib/navigation'
 import { mergeStreamDelta, nextStreamReveal, visibleStreamText } from '../lib/stream'
 import ApprovalSheet from '../components/approvals/ApprovalSheet'
@@ -51,6 +47,20 @@ import {
   publishPlanChangeResult,
   type PlanChangeRequest
 } from '../components/plans/planChange'
+
+function screenLoadFailure() {
+  return { default: () => (
+    <div className="p-6" role="alert">
+      Collie could not open this view. Return to chat from the sidebar or restart Collie to try again.
+    </div>
+  ) }
+}
+
+const AgentsScreen = lazy(() => import('./AgentsScreen').catch(screenLoadFailure))
+const SkillsScreen = lazy(() => import('./SkillsScreen').catch(screenLoadFailure))
+const RoutinesScreen = lazy(() => import('./RoutinesScreen').catch(screenLoadFailure))
+const ConnectorsScreen = lazy(() => import('./ConnectorsScreen').catch(screenLoadFailure))
+const SharedWorkspace = lazy(() => import('./SharedWorkspace').catch(screenLoadFailure))
 
 interface Props {
   activeView: AppView
@@ -1151,6 +1161,7 @@ export default function ChatScreen({
         onProjectChange={openProject}
         onAddProject={() => void addProject()}
       />
+      <Suspense fallback={<main className="p-6" role="status">Loading…</main>}>
       {temporaryOpen ? (
         temporary ? <TemporaryChat onClose={() => setTemporaryOpen(false)} /> : (
           <main className="p-6">
@@ -1329,6 +1340,7 @@ export default function ChatScreen({
         </div>
       </main>
       )}
+      </Suspense>
       {activeView !== 'chat' && approvals.length > 0 ? (
         <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
           {approvals.map((approval, index) => (

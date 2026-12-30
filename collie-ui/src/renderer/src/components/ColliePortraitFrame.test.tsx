@@ -139,3 +139,28 @@ it('keeps the fallback when the texture fails to load', () => {
   expect(host.querySelector('canvas')!.hidden).toBe(true)
   expect(frames.size).toBe(0)
 })
+
+it('advances the clock without repainting identical pixels and redraws on resize or restoration', () => {
+  render()
+  const canvas = host.querySelector('canvas')!
+  const bounds = vi.spyOn(canvas, 'getBoundingClientRect')
+  const tick = (time: number): void => {
+    const batch = [...frames.values()]
+    frames.clear()
+    batch.forEach(cb => cb(time))
+  }
+  tick(20)
+  const clock = canvas.dataset.clock
+  draw.mockClear()
+  tick(40)
+  expect(canvas.dataset.clock).not.toBe(clock)
+  expect(draw).not.toHaveBeenCalled()
+  bounds.mockReturnValue({ width: 200 } as DOMRect)
+  tick(60)
+  expect(draw).toHaveBeenCalled()
+  draw.mockClear()
+  canvas.dispatchEvent(new Event('contextlost'))
+  canvas.dispatchEvent(new Event('contextrestored'))
+  tick(80)
+  expect(draw).toHaveBeenCalled()
+})

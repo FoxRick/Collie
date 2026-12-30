@@ -24,6 +24,7 @@ export const en = {
   'chat.inputPlaceholder': 'Ask me anything...',
   'chat.inputLabel': 'Message Collie',
   'chat.send': 'Send message',
+  'chat.newer': 'Show {count} newer messages',
   'chat.digUp': 'Dig up {count} earlier messages ({hidden} buried)',
   'chat.thinking': 'Collie is thinking…',
 

@@ -20,6 +20,7 @@ export const ja: Partial<Record<keyof typeof en, string>> = {
   'chat.inputPlaceholder': '何でも聞いてね...',
   'chat.inputLabel': 'コリーへのメッセージ',
   'chat.send': 'メッセージを送信',
+  'chat.newer': '新しいメッセージを{count}件表示',
   'chat.digUp': '前のメッセージを{count}件掘り出す（{hidden}件埋まってるよ）',
 
   'settings.title': '⚙️ 設定',
