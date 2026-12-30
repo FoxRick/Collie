@@ -114,6 +114,7 @@ export default function SharedWorkspace({
       const next = await api.bootstrap()
       if (!mounted.current) return
       setData(next)
+      if (next.feature_enabled === false) return
       setSyncError(next.sync_error || '')
       setOrgId((current) => current || next.organizations?.[0]?.id || '')
       setActive((current) =>
@@ -124,6 +125,7 @@ export default function SharedWorkspace({
       )
       const recovered = await api.listPrivateDrafts()
       if (mounted.current) setSavedDrafts(recovered)
+      if (next.sync_error) return
       const inbox = await api.notifications()
       if (mounted.current) {
         setNotifications(inbox.notifications || [])
@@ -339,6 +341,19 @@ export default function SharedWorkspace({
       cancelled = true
     }
   }, [api, slackOpen, active?.organization_id])
+
+  if (data.feature_enabled === false) {
+    return (
+      <main className="shared-workspace">
+        <div className="shared-card" style={{ margin: 24, padding: 24 }}>
+          <h2 role="status">Shared conversations are unavailable right now</h2>
+          <p>You can keep using local chats and try sharing again later.</p>
+          <button className="settings-button" onClick={() => void refresh()}>Try again</button>
+          <button className="settings-button" onClick={onBack}>Back to local chat</button>
+        </div>
+      </main>
+    )
+  }
 
   // Shared conversations are account-backed. Signed-out users get a clear,
   // honest CTA instead of an empty grid and an unexplained error.

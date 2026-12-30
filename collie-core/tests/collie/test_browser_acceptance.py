@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from nanobot.agent.tools.context import RequestContext, request_context
 
 from collie_core.browser import BrowserService
 from collie_core.db import CollieDB
@@ -18,7 +19,6 @@ from collie_core.permissions.broker import ApprovalBroker, PermissionDeniedError
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import ExecutionContext
 from collie_core.tools.browser import BrowserTool, bind_browser_service
-from nanobot.agent.tools.context import RequestContext, request_context
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("COLLIE_BROWSER_ACCEPTANCE") != "1",

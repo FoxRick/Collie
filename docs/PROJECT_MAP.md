@@ -70,9 +70,9 @@ are not part of this public source tree.
     edits. Wired into `SubagentLoader`, `ProfileStore`, IPC `write_file`
     (workspace artifacts), Dream, and Gardener applies.
   - `collie_core/memory/dream.py` — `run_dream()`: bounded, read-only
-    consolidation of nanobot's long-term `memory/MEMORY.md` (vendored
-    Dream machinery: cursor, prompt builder, session pruning); versioned
-    as `memory_dream`, undoable in Settings → Memory.
+    consolidation of nanobot's long-term `memory/MEMORY.md` through
+    `collie_core/engine/memory.py`. Approved changes are versioned as
+    `memory_dream` and undoable in Settings → Memory.
   - `collie_core/gardener/` — the self-improvement loop:
     `evidence.py` (read-only telemetry queries: repeated tool failures,
     repeated workflows, stopped turns, memory bloat), `propose.py`
@@ -86,8 +86,13 @@ are not part of this public source tree.
     self-review". Review cards (`gardener_suggestion`) render in chat with
     Approve/Dismiss/Undo.
 
-- `nanobot/` contains the adapted upstream engine. Changes should remain
-  surgical and preserve third-party attribution.
+- `collie_core/engine/` adapts the installed `nanobot-ai` wheel pinned in
+  [pyproject.toml](../collie-core/pyproject.toml). `desktop.py` assembles the loop,
+  `governance.py` gates tool execution, `turns.py` translates chat turns, and
+  `metadata.py` reports capabilities. `profile.py`, `migration.py` and
+  `sessions.py` manage startup, legacy history conversion and engine sessions.
+  See the [core guide](../collie-core/README.md) and
+  [migration plan](engineering/architecture/nanobot-upstream-migration.md).
 - **IPC surface** (architecture: `docs/engineering/architecture/ipc-command-modules.md`):
   `collie_core/ipc/server.py` owns the connection, the frame dispatch and the
   shared server state, and `collie_core/ipc/commands/` holds the `_cmd_<kind>`
@@ -106,7 +111,8 @@ are not part of this public source tree.
 
 ### Temporary desktop chat
 
-`collie_core/temporary_chat.py` owns memory-only session routing;
+`collie_core/temporary_chat.py` coordinates memory-only turns with
+`collie_core/engine/sessions.py` for private session routing;
 `collie_core/ipc/commands/temporary_chat.py` owns the connection-scoped
 `temporary_*` IPC family. Runtime injects its session manager
 into the existing engine. Ghost sessions never become conversation rows or
@@ -118,13 +124,20 @@ text-only scope and provider-retention caveat.
 
 - `src/main/` owns Electron lifecycle, Python-core supervision, protected
   secret storage, tray and window behavior, and privileged IPC handlers.
+  A verified Collie desktop session gates core startup, restarts, and commands.
 - `src/preload/` exposes the narrow renderer bridge.
+- Electron main validates optional protocol 1 `ready.engine` metadata before
+  forwarding it to the renderer. See the [desktop migration](engineering/architecture/nanobot-desktop.md).
 - The composer portrait is a fixed painted head with local facial-expression
   atlases and one Canvas 2D renderer. It has no pointer tracking or exposed
   desktop-pointer IPC. See [composer portrait](product/features/composer-portrait.md).
 - `src/renderer/` contains the React application and product UI.
 - `scripts/` contains staging, packaging, smoke, and release verification.
 - `electron-builder.yml` defines Windows artifact composition.
+- Windows MCP and browser automation use the same pinned Playwright Node
+  executable under the bundled Python site-packages directory. The separate
+  `mcp-runtime` directory carries the probe server. See
+  [Windows validation](operations/release/release-artifact-validation.md).
 
 ### Feedback intake: `tools/feedback/`
 
@@ -187,6 +200,10 @@ provider, local-package, and packaged acceptance work.
 Electron owns OS integration and protected secret storage. Python owns agent
 behavior, durable product state, tool execution, and central permission
 evaluation. The renderer must not receive decrypted long-lived secrets.
+
+The [Settings usage dashboard](product/features/usage-dashboard.md) reads
+local chat counters through `get_usage_dashboard` from `ProvidersDomain`.
+It is separate from install reporting.
 
 Packaged desktop product metrics use content-free daily counters in local
 SQLite, read through `get_product_metrics` by Electron and uploaded alongside

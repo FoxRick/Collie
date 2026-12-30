@@ -20,9 +20,7 @@ def _isolate_nanobot_runtime_data(
 
     original = get_config_path()
     original_oauth_root = os.environ.get("COLLIE_OAUTH_ROOT")
-    os.environ["COLLIE_OAUTH_ROOT"] = str(
-        tmp_path_factory.mktemp("legacy-oauth-runtime")
-    )
+    os.environ["COLLIE_OAUTH_ROOT"] = str(tmp_path_factory.mktemp("legacy-oauth-runtime"))
     set_config_path(tmp_path_factory.mktemp("nanobot-runtime") / "config.json")
     try:
         yield

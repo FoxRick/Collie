@@ -4,6 +4,7 @@ Active product truth is organized by purpose:
 
 - `strategy/provider-onboarding.md` - provider access, account model, and
   first-run direction.
+- [Conversation branching](features/conversation-branching.md) - draft design for independent personal chats.
 - `features/agent-system.md` - chat-first configuration, Guide, Doctor, and
   evidence-driven Gardener direction.
 - `features/connectors.md` - accepted connection architecture, staged delivery and provider

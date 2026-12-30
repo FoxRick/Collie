@@ -12,8 +12,8 @@ from typing import Any
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from collie_core.engine.tool_api import Tool, tool_parameters
 from collie_core.permissions.models import PermissionRequest, Risk
-from nanobot.agent.tools.base import Tool, tool_parameters
 
 __all__ = ["RecipesTool"]
 

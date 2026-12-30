@@ -119,6 +119,9 @@ beforeEach(() => {
   hooks.client.getProviderCatalogue.mockReset().mockResolvedValue({ providers, snapshot: {}, refresh: {} })
   hooks.client.detectLocalModels.mockReset().mockResolvedValue({ available: false, models: [] })
   hooks.client.detectProviderForKey.mockReset().mockResolvedValue({ detected: false, provider_id: null })
+  hooks.client.oauthLogin.mockReset()
+  hooks.client.cancelOAuthLogin.mockReset()
+  hooks.client.configure.mockReset()
   hooks.configureApiKeyProvider.mockReset()
   Object.defineProperty(window, 'collie', {
     configurable: true,
@@ -157,23 +160,40 @@ describe('WelcomeScreen first-run choices', () => {
       apiKey: '', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-model'
     }))
   })
-  it('shows the three choice cards, the help card, and the corrected footer', () => {
+  it('explains provider choice and shows the connection options and help', async () => {
     const { container } = renderWelcome()
+    await act(async () => Promise.resolve())
     const text = container.textContent!
+    expect(text).toContain('Choose which AI to use for chat')
     expect(text).toContain('I have a ChatGPT subscription')
-    expect(text).toContain('I have a Claude subscription')
+    expect(text).toContain('Use Claude with an API key')
     expect(text).toContain('I have an API key')
     expect(text).toContain("I don't have anything yet")
     // The footer now points at the real tab (review P1-5).
     expect(text).toContain('Settings → Models & API keys')
   })
 
-  it('points the "nothing yet" help at heycollie.com/get-started', () => {
+  it('opens the Claude API key form without starting browser sign-in', async () => {
+    const { container } = renderWelcome()
+    const card = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('Use Claude with an API key')
+    )!
+    await act(async () => card.click())
+    const help = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Get a Claude API key'
+    )!
+    act(() => help.click())
+    expect(window.collie.openExternal).toHaveBeenCalledWith('https://platform.claude.com/settings/keys')
+    expect(container.querySelector('input[type="password"]')).not.toBeNull()
+    expect(hooks.client.oauthLogin).not.toHaveBeenCalled()
+  })
+
+  it('points the "nothing yet" help at heycollie.com/get-started', async () => {
     const { container } = renderWelcome()
     const card = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.includes("I don't have anything yet")
     )!
-    act(() => card.click())
+    await act(async () => card.click())
     expect(window.collie.openExternal).toHaveBeenCalledWith('https://heycollie.com/get-started')
   })
 })
@@ -389,5 +409,26 @@ describe('WelcomeScreen local-model card', () => {
     })
     expect(container.textContent).toContain('Use a model on this computer')
     expect(container.querySelector<HTMLSelectElement>('select')?.textContent).toContain('llama3.2')
+  })
+
+  it('ignores late configuration after cancelling a ChatGPT sign-in and allows retry', async () => {
+    let complete!: (result: { configured: boolean }) => void
+    hooks.client.oauthLogin.mockResolvedValue(undefined)
+    hooks.client.cancelOAuthLogin.mockResolvedValue(undefined)
+    hooks.client.configure.mockReturnValueOnce(new Promise((resolve) => { complete = resolve }))
+      .mockResolvedValue({ configured: true })
+    const { container, onDone } = renderWelcome()
+    const click = async (label: string): Promise<void> => {
+      const button = [...container.querySelectorAll('button')].find((item) => item.textContent?.includes(label))
+      await act(async () => button!.click())
+    }
+    await click('I have a ChatGPT subscription')
+    expect(hooks.client.configure).toHaveBeenCalledOnce()
+    await click('Cancel sign-in')
+    expect(hooks.client.cancelOAuthLogin).toHaveBeenCalledWith('chatgpt')
+    await act(async () => complete({ configured: true }))
+    expect(onDone).not.toHaveBeenCalled()
+    await click('I have a ChatGPT subscription')
+    expect(onDone).toHaveBeenCalledOnce()
   })
 })

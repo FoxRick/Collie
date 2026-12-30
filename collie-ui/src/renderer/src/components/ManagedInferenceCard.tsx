@@ -6,25 +6,32 @@ export default function ManagedInferenceCard({ onActivated }: {
   onActivated: () => void | Promise<void>
 }): React.JSX.Element | null {
   const [status, setStatus] = useState<Status | null>(null)
+  const [refreshId, setRefreshId] = useState(0)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  const refresh = async (): Promise<void> => {
-    try { setStatus(await window.account.inferenceStatus()) }
-    catch { setNotice('Collie AI is unavailable. Your own providers still work.') }
+  const checking = !status && !notice
+  useEffect(() => {
+    let current = true
+    async function checkAllowance(): Promise<void> {
+      try {
+        const next = await window.account.inferenceStatus()
+        if (current) setStatus(next)
+      } catch {
+        if (current) setNotice('Collie AI is unavailable. Your own providers still work.')
+      }
+    }
+    void checkAllowance()
+    return () => { current = false }
+  }, [refreshId])
+  function refresh(): void {
+    setStatus(null)
+    setNotice('')
+    setRefreshId((id) => id + 1)
   }
-  useEffect(() => { void refresh() }, [])
   const connect = async (): Promise<void> => {
     setBusy(true)
     setNotice('')
     try {
-      if (!status?.signedIn) {
-        // Signing in must not silently switch the active provider — the
-        // user chooses "Use Collie AI" as an explicit next step.
-        await window.account.startSignIn()
-        const after = await window.account.inferenceStatus()
-        setStatus(after)
-        return
-      }
       const result = await window.account.useInference()
       if (!result.configured) throw new Error(result.error || 'Collie AI could not connect.')
       await onActivated()
@@ -37,18 +44,18 @@ export default function ManagedInferenceCard({ onActivated }: {
   return (
     <section className="settings-card" aria-label="Collie AI">
       <h3>Collie AI</h3>
-      <p>{status?.message ?? 'Checking included AI availability…'}</p>
+      {checking && <p role="status">Checking included AI availability…</p>}
+      {status && <p>{status.message}</p>}
       {status?.signedIn && status.limit > 0 && (
         <p>{status.remaining.toLocaleString()} of {status.limit.toLocaleString()} included allowance left
           {status.resetsAt ? ' · Resets ' + new Date(status.resetsAt).toLocaleDateString() : ''}</p>
       )}
       <p className="text-sm">Your own provider connections stay saved. Collie AI never switches to a paid provider automatically.</p>
       <div className="flex gap-2">
-        <button type="button" className="secondary-button" disabled={busy || !status?.configured ||
-          (status.signedIn && !status.available)} onClick={() => void connect()}>
-          {busy ? 'Connecting…' : status?.signedIn ? 'Use Collie AI' : 'Sign in to Collie'}
+        <button type="button" className="secondary-button" disabled={busy || !status?.signedIn || !status.available} onClick={() => void connect()}>
+          {busy ? 'Connecting…' : 'Use Collie AI'}
         </button>
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => void refresh()}>
+        <button type="button" className="secondary-button" disabled={busy || checking} onClick={refresh}>
           Refresh allowance
         </button>
       </div>

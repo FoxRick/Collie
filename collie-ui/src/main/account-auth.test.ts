@@ -12,6 +12,7 @@ const testState = vi.hoisted(() => {
     userData: '',
     openedUrl: '',
     encryptionAvailable: true,
+    backend: 'gnome_libsecret',
     exchange: null as {
       url: string
       body: Record<string, unknown>
@@ -24,7 +25,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => testState.userData },
   safeStorage: {
     isEncryptionAvailable: () => testState.encryptionAvailable,
-    getSelectedStorageBackend: () => 'gnome_libsecret',
+    getSelectedStorageBackend: () => testState.backend,
     encryptString: (value: string) => Buffer.from(`encrypted:${value}`, 'utf8'),
     decryptString: (value: Buffer) => value.toString('utf8').replace(/^encrypted:/, '')
   },
@@ -46,7 +47,8 @@ import {
   getStoredSession,
   saveAccountSession,
   signOut,
-  startAccountSignIn
+  startAccountSignIn,
+  verifyStoredAccount
 } from './account-auth'
 import { resetSecureStorageCache } from './secrets'
 
@@ -66,6 +68,7 @@ beforeEach(() => {
   testState.userData = mkdtempSync(join(tmpdir(), 'collie-auth-'))
   testState.openedUrl = ''
   testState.encryptionAvailable = true
+  testState.backend = 'gnome_libsecret'
   resetSecureStorageCache()
   testState.exchange = null
   fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
@@ -109,6 +112,16 @@ beforeEach(() => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     }
+    if (url.endsWith('/auth/v1/user')) {
+      const headers = new Headers(init?.headers)
+      const token = headers.get('authorization')?.replace('Bearer ', '') ?? ''
+      return Response.json({
+        id: 'verified-account',
+        email: decodeJwtPayload(token)?.email ?? 'stored@heycollie.com',
+        email_confirmed_at: '2026-01-01T00:00:00Z'
+      })
+    }
+    if (url.includes('/rest/v1/early_access')) return Response.json([])
     if (url.includes('/auth/v1/logout')) {
       return new Response('{}', { status: 200 })
     }
@@ -225,8 +238,7 @@ describe('getAccountState', () => {
 
     const state = await getAccountState()
     expect(state.signedIn).toBe(false)
-    expect(state.email).toBe('old@heycollie.com')
-    expect(state.expiresAt).toBe(exp * 1000)
+    expect(state.expiresAt).toBeNull()
   })
 
   it('silently refreshes an expired session instead of signing out', async () => {
@@ -246,6 +258,33 @@ describe('getAccountState', () => {
     expect(stored?.access_token).toContain('eyJ')
     expect(stored?.refresh_token).toBe('refresh-token-2')
     expect(stored?.expires_at).toBeGreaterThan(Date.now())
+  })
+})
+
+describe('desktop account verification', () => {
+  it.each([
+    Response.json({ id: 'user', email: 'pending@example.com' }),
+    Response.json({ id: 'user', email: 'test@example.com', email_confirmed_at: '2026-01-01', is_anonymous: true }),
+    Response.json({}, { status: 401 })
+  ])('rejects an unconfirmed, anonymous or invalid stored session', async (userResponse) => {
+    saveAccountSession({
+      access_token: 'unverified-' + Math.random(), refresh_token: '', expires_at: Date.now() + 60_000, email: ''
+    })
+    fetchMock.mockResolvedValueOnce(userResponse)
+    expect(await verifyStoredAccount()).toBeNull()
+  })
+
+  it('does not let an in-flight refresh recreate a signed-out session', async () => {
+    saveAccountSession({
+      access_token: 'expired', refresh_token: 'old-refresh', expires_at: Date.now() - 1, email: ''
+    })
+    let finish!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const checking = verifyStoredAccount()
+    await signOut()
+    finish(Response.json({ access_token: 'late-access', refresh_token: 'late-refresh', expires_in: 3600 }))
+    expect(await checking).toBeNull()
+    expect(getStoredSession()).toBeNull()
   })
 })
 
@@ -279,9 +318,12 @@ describe('startAccountSignIn', () => {
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=exchange-me&state=${stateNonce}`
     )
     expect(callbackResponse.status).toBe(200)
+    expect(callbackResponse.headers.get('cache-control')).toBe('no-store')
+    expect(callbackResponse.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(await callbackResponse.text()).toContain('You are signed in')
 
     const state = await signInPromise
-    expect(state.signedIn).toBe(true)
+    expect(state.id).toBe('verified-account')
     expect(state.email).toBe('tester@heycollie.com')
     expect(state.expiresAt).toBeGreaterThan(Date.now())
 
@@ -333,9 +375,27 @@ describe('startAccountSignIn', () => {
     await rejection
   })
 
-  it('fails with a clear message when the session cannot be stored securely', async () => {
+  it('checks storage before opening the browser and probes again after unlock', async () => {
     testState.encryptionAvailable = false
-    resetSecureStorageCache() // secureStorageAvailable caches its probe result
+    await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow('secure storage')
+    expect(testState.openedUrl).toBe('')
+    expect(testState.exchange).toBeNull()
+    testState.encryptionAvailable = true
+    await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow("Sign-in didn't finish")
+    expect(testState.openedUrl).toContain('https://heycollie.com/account/desktop#')
+  })
+
+  it.skipIf(process.platform !== 'linux').each(['basic_text', 'unknown'])(
+    'explains how to recover from %s before starting Linux sign-in',
+    async (backend) => {
+      testState.backend = backend
+      await expect(startAccountSignIn({ timeoutMs: 150 })).rejects.toThrow('GNOME Keyring or KWallet')
+      expect(testState.openedUrl).toBe('')
+      expect(testState.exchange).toBeNull()
+    }
+  )
+
+  it('fails safely if storage becomes unavailable during browser sign-in', async () => {
     const signInPromise = startAccountSignIn()
     await vi.waitFor(() => {
       expect(testState.openedUrl).toContain('https://heycollie.com/account/desktop#')
@@ -343,9 +403,8 @@ describe('startAccountSignIn', () => {
 
     // Same pattern as the cancellation test — handle the rejection before
     // the callback request can trigger it.
-    const rejection = expect(signInPromise).rejects.toThrow(
-      'Your sign-in is secure — Collie never stores it as plain text.'
-    )
+    testState.encryptionAvailable = false
+    const rejection = expect(signInPromise).rejects.toThrow('could not save your sign-in')
 
     const callbackResponse = await realFetch(
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=exchange-me&state=${openedBrowserState()}`
@@ -355,6 +414,59 @@ describe('startAccountSignIn', () => {
 
     await rejection
     expect(getStoredSession()).toBeNull()
+  })
+
+  it('reports an expired email link without saving a session', async () => {
+    const signInPromise = startAccountSignIn()
+    const rejection = expect(signInPromise).rejects.toThrow('The sign-in link did not work')
+    await vi.waitFor(() => expect(testState.openedUrl).not.toBe(''))
+    const response = await realFetch(
+      `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?error=access_denied&error_code=otp_expired&state=${openedBrowserState()}`
+    )
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('Sign-in could not be completed')
+    await rejection
+    expect(testState.exchange).toBeNull()
+    expect(getStoredSession()).toBeNull()
+  })
+
+  it.each([
+    [400, { error: 'invalid_grant' }, 'Sign-in could not be completed (400)'],
+    [200, {}, 'Sign-in came back without a session token']
+  ])('does not show browser success for an invalid token response (%s)', async (status, body, message) => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status }))
+    const signInPromise = startAccountSignIn()
+    const rejection = expect(signInPromise).rejects.toThrow(String(message))
+    await vi.waitFor(() => expect(testState.openedUrl).not.toBe(''))
+    const response = await realFetch(
+      `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=bad-code&state=${openedBrowserState()}`
+    )
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('Sign-in could not be completed')
+    await rejection
+    expect(getStoredSession()).toBeNull()
+  })
+
+  it('reuses the callback port without letting a timed-out attempt cancel the retry', async () => {
+    await expect(startAccountSignIn({ timeoutMs: 50 })).rejects.toThrow("Sign-in didn't finish")
+    const expiredState = openedBrowserState()
+    testState.openedUrl = ''
+    const retry = startAccountSignIn()
+    await vi.waitFor(() => expect(testState.openedUrl).not.toBe(''))
+    expect(openedBrowserState()).not.toBe(expiredState)
+    const stale = await realFetch(
+      `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?error=access_denied&state=${expiredState}`
+    )
+    expect(stale.status).toBe(400)
+    expect(await stale.text()).toContain('This sign-in link is out of date')
+    expect(testState.exchange).toBeNull()
+    expect(getStoredSession()).toBeNull()
+
+    const response = await realFetch(
+      `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=retry-code&state=${openedBrowserState()}`
+    )
+    expect(response.status).toBe(200)
+    expect((await retry).id).toBe('verified-account')
   })
 
   it('fails with a clear message when the fixed callback port is taken', async () => {
@@ -420,7 +532,7 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
     )
     expect(ok.status).toBe(200)
     const state = await signInPromise
-    expect(state.signedIn).toBe(true)
+    expect(state.id).toBe('verified-account')
     expect(state.email).toBe('tester@heycollie.com')
   })
 
@@ -439,7 +551,7 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
     )
     expect(ok.status).toBe(200)
     const state = await signInPromise
-    expect(state.signedIn).toBe(true)
+    expect(state.id).toBe('verified-account')
     expect(state.email).toBe('tester@heycollie.com')
   })
 
@@ -455,6 +567,8 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
       `http://${CALLBACK_HOST}:${CALLBACK_PORT}/callback?code=attacker-code&state=not-the-issued-state`
     )
     expect(wrong.status).toBe(400)
+    expect(await wrong.text()).toContain('Open the latest sign-in email')
+    expect(wrong.headers.get('referrer-policy')).toBe('no-referrer')
     expect(testState.exchange).toBeNull()
 
     // A callback with NO state at all is equally rejected.
@@ -470,7 +584,7 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
     )
     expect(ok.status).toBe(200)
     const accountState = await signInPromise
-    expect(accountState.signedIn).toBe(true)
+    expect(accountState.id).toBe('verified-account')
     expect(accountState.email).toBe('tester@heycollie.com')
     // Only the well-state-bound code was exchanged.
     expect(testState.exchange?.body).toEqual({
@@ -491,7 +605,7 @@ describe('sign-in callback CSRF defenses (issue #106)', () => {
     )
     expect(ok.status).toBe(200)
     const accountState = await signInPromise
-    expect(accountState.signedIn).toBe(true)
+    expect(accountState.id).toBe('verified-account')
     expect(accountState.email).toBe('tester@heycollie.com')
   })
 })
@@ -512,7 +626,7 @@ describe('signOut', () => {
     expect(state.signedIn).toBe(false)
     expect(getStoredSession()).toBeNull()
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://test.supabase.co/auth/v1/logout',
+      'https://test.supabase.co/auth/v1/logout?scope=local',
       expect.objectContaining({
         method: 'POST',
         headers: expect.objectContaining({

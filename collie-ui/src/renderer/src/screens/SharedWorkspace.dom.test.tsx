@@ -135,6 +135,24 @@ afterEach(() => {
 })
 
 describe('SharedWorkspace collaboration states', () => {
+  it('offers local chat and recovers after retrying an unavailable service', async () => {
+    const api = facade()
+    vi.mocked(api.bootstrap).mockResolvedValueOnce({ feature_enabled: false })
+    const container = render(api)
+    await settle()
+    expect(container.textContent).toContain('Back to local chat')
+    expect(container.textContent).not.toContain('Sign in')
+    expect(api.notifications).not.toHaveBeenCalled()
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Try again'
+    )
+    expect(retry).toBeDefined()
+    act(() => retry!.click())
+    await settle()
+    expect(container.textContent).toContain('Project room')
+    expect(api.notifications).toHaveBeenCalledOnce()
+  })
+
   it('keeps a policy requiring consent from granting access', async () => {
     const api = facade(
       bootstrap({

@@ -84,7 +84,10 @@ export default function ApprovalSheet({
     }
   }, [approval.display_json])
   const actionLabel = friendlyApprovalLabel(display.summary, approval.action)
-  const destination = approval.resource || 'The current task'
+  const browserTarget = approval.action.startsWith('browser.')
+    ? approval.resource?.match(/^browser:[^:]+:[^:]+:[^:]+:(https?:\/\/.+)$/)?.[1]
+    : undefined
+  const destination = browserTarget ? 'Browser at ' + browserTarget : approval.resource || 'The current task'
   const canGrantRun = Boolean(approval.run_id) && display.approve_for_me_eligible === true
 
   const resolve = async (

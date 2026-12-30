@@ -2,6 +2,9 @@
  * CollieClient — typed client for the Python core's WebSocket IPC.
  * Auto-reconnects; commands fail closed while the core is unavailable.
  */
+import type { UsageDashboard } from '../../../shared/usage'
+import { setEngine } from './engine'
+import type { EngineInfo } from '../../../shared/engine'
 import type {
   ConnectorDefinitionInput,
   ConnectorDefinitionValidation,
@@ -485,9 +488,10 @@ export interface MessengerInfo {
 export type CollieEvent =
   | { type: 'temporary_delta'; session_id: string; text: string }
   | { type: 'temporary_done'; session_id: string; content: string }
-  | { type: 'ready'; protocol: number; phrase: string }
+  | { type: 'ready'; protocol: number; phrase: string; engine?: EngineInfo; engineIncompatible?: boolean }
   /** Local client event emitted when a WebSocket (re)connects. */
   | { type: 'connection_opened' }
+  | { type: 'connection_closed' }
   | ({ type: 'thinking' } & ThinkingState)
   | { type: 'delta'; conversation_id: string; text: string }
   | { type: 'message'; conversation_id: string; message: CollieMessage }
@@ -604,14 +608,39 @@ export class CollieClient {
     // Offline screen rather than a dead-ende Welcome screen.
     const bridge = this.bridge()
     if (!this.coreEventsUnsub && bridge) {
-      this.coreEventsUnsub = bridge.onCoreEvent((event) =>
-        this.dispatch(event as CollieEvent)
-      )
+      // Subscribe first. A live transition or logout supersedes a late snapshot.
+      let acceptSnapshot = true
+      const off = bridge.onCoreEvent((raw) => {
+        const event = raw as CollieEvent
+        if (event.type === 'connection_opened' || event.type === 'connection_closed') {
+          acceptSnapshot = false
+          setEngine('waiting')
+        } else if (event.type === 'ready') {
+          acceptSnapshot = false
+          setEngine(event.engineIncompatible || event.protocol !== 1
+            ? 'incompatible' : event.engine ?? 'legacy')
+        }
+        this.dispatch(event)
+      })
+      this.coreEventsUnsub = () => {
+        acceptSnapshot = false
+        off()
+        setEngine('waiting')
+      }
+      void bridge.engineState?.().then((state) => {
+        if (!acceptSnapshot) return
+        this.connected = state !== 'waiting'
+        setEngine(state)
+      }).catch(() => { /* Remain unavailable until a live ready event. */ })
     }
   }
 
   close(): void {
     this.closed = true
+    this.disconnect()
+  }
+
+  disconnect(): void {
     this.connected = false
     if (this.coreEventsUnsub) {
       this.coreEventsUnsub()
@@ -642,6 +671,7 @@ export class CollieClient {
     if (event.type === 'connection_opened' || event.type === 'ready') {
       this.connected = true
     }
+    if (event.type === 'connection_closed') this.connected = false
     for (const listener of this.listeners) listener(event)
   }
 
@@ -994,6 +1024,10 @@ export class CollieClient {
     return this.command('get_subagent_activity', {}, timeoutMs)
   }
 
+  getUsageDashboard(): Promise<UsageDashboard> {
+    return this.command('get_usage_dashboard')
+  }
+
   getSettings(): Promise<{ settings: Record<string, unknown> }> {
     return this.command('get_settings')
   }
@@ -1046,11 +1080,11 @@ export class CollieClient {
     return this.command('delete_provider', { provider_id: providerId }, 60_000)
   }
 
-  oauthLogin(provider: 'chatgpt' | 'claude'): Promise<{ signed_in: boolean }> {
+  oauthLogin(provider: 'chatgpt'): Promise<{ signed_in: boolean }> {
     return this.command('oauth_login', { provider }, 300_000)
   }
 
-  cancelOAuthLogin(provider: 'chatgpt' | 'claude'): Promise<{ cancelled: boolean }> {
+  cancelOAuthLogin(provider: 'chatgpt'): Promise<{ cancelled: boolean }> {
     return this.command('cancel_oauth', { provider })
   }
 
@@ -1058,7 +1092,7 @@ export class CollieClient {
     return this.command('oauth_logout', { provider })
   }
 
-  authStatus(provider: 'chatgpt' | 'claude'): Promise<{ signed_in: boolean }> {
+  authStatus(provider: 'chatgpt'): Promise<{ signed_in: boolean }> {
     return this.command('auth_status', { provider })
   }
 

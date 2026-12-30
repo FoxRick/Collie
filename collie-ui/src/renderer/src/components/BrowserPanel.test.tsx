@@ -24,6 +24,8 @@ async function click(label: string): Promise<void> {
 it('uses observed control references and clears content on chat switch', async () => {
   await act(async () => root.render(<BrowserPanel conversationId="a" />))
   await click('Browser · preview'); await click('Open browser')
+  expect(host.textContent).toContain('separate browser window')
+  expect(host.textContent).not.toContain('Edge window')
   const control = host.querySelector('select[aria-label="Page control"]') as HTMLSelectElement
   await act(async () => { control.value = 'opaque'; control.dispatchEvent(new Event('change', { bubbles: true })) })
   await click('Fill field')

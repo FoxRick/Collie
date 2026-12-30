@@ -14,7 +14,15 @@ class FakeUpdater extends EventEmitter implements AutoUpdaterLike {
   autoDownload = true
   autoInstallOnAppQuit = true
   allowPrerelease = false
-  channel: string | null = null
+  allowDowngrade = false
+  private selectedChannel: string | null = null
+  get channel(): string | null {
+    return this.selectedChannel
+  }
+  set channel(value: string | null) {
+    this.selectedChannel = value
+    this.allowDowngrade = true
+  }
   checkForUpdates = vi.fn(async () => undefined)
   downloadUpdate = vi.fn(async () => undefined)
   quitAndInstall = vi.fn()
@@ -30,6 +38,7 @@ describe('UpdateController', () => {
     expect(updater.autoInstallOnAppQuit).toBe(false)
     expect(updater.allowPrerelease).toBe(true)
     expect(updater.channel).toBe('alpha')
+    expect(updater.allowDowngrade).toBe(false)
 
     await controller.check()
     updater.emit('update-available', { version: '0.1.0-alpha.2' })
@@ -126,6 +135,26 @@ describe('UpdateController boot verification', () => {
     tracker.update({ chats: 0, approvals: 0, routines: 0, externalActions: 0 })
     return new UpdateController(updater, version, true, tracker, undefined, bootRecordPath)
   }
+
+  it('leaves preview boot records untouched across every update action', async () => {
+    const installed = controllerFor('1.0.0')
+    expect(installed.getStatus().preview).toBeUndefined()
+    writeUpdateBootRecord(bootRecordPath, {
+      lastGoodVersion: '1.0.0', pendingVersion: '1.1.0', previousVersion: '1.0.0',
+      updatedAt: new Date().toISOString()
+    })
+    const before = readUpdateBootRecord(bootRecordPath)
+    expect(before).toBeTruthy()
+    const preview = new UpdateController(null, '1.1.0', false, new ActiveWorkTracker(), undefined, bootRecordPath)
+    preview.evaluateBoot(true)
+    preview.evaluateBoot(false)
+    preview.dismissUpdateFailure()
+    await preview.check()
+    await preview.download()
+    expect(preview.restartAndInstall().installed).toBe(false)
+    expect(preview.getStatus()).toMatchObject({ phase: 'idle', preview: true, failedUpdate: null })
+    expect(readUpdateBootRecord(bootRecordPath)).toEqual(before)
+  })
 
   it('records the pending install before quitting to install', () => {
     const updater = new FakeUpdater()

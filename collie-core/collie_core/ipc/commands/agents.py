@@ -13,7 +13,7 @@ from __future__ import annotations
 from loguru import logger
 from websockets.asyncio.server import ServerConnection
 
-from nanobot.webui.skills_api import webui_skill_detail_payload
+from collie_core.engine.services import skill_detail
 
 
 class AgentCommands:
@@ -83,7 +83,7 @@ class AgentCommands:
         if not name:
             raise ValueError("Pick a skill to inspect.")
         disabled = set(self.db.get_setting("agent.disabled_skills", []) or [])
-        skill = webui_skill_detail_payload(
+        skill = skill_detail(
             self._skills_workspace,
             name,
             disabled_skills=disabled,

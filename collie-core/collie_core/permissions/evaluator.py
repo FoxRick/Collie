@@ -91,11 +91,6 @@ class PermissionEvaluator:
                 Effect.DENY, "Shared work cannot use another person's credentials."
             )
 
-        if context.shared_session_id and request.action.startswith("memory."):
-            return PermissionDecision(
-                Effect.ASK,
-                "Remembering from shared work requires the requester to approve it explicitly.",
-            )
         if context.parent_effect == Effect.DENY:
             return PermissionDecision(Effect.DENY, "The parent run denied this capability.")
 
@@ -157,6 +152,12 @@ class PermissionEvaluator:
                 )
             return PermissionDecision(
                 Effect.ALLOW, "Saving a plan for review is allowed in Plan mode."
+            )
+
+        if context.shared_session_id and request.action.startswith("memory."):
+            return PermissionDecision(
+                Effect.ASK,
+                "Remembering from shared work requires the requester to approve it explicitly.",
             )
 
         if request.hard_approval:
@@ -291,6 +292,14 @@ class PermissionEvaluator:
         if kind == "global":
             return resource_matches
         if kind == "run":
+            # Shared children retain a lease-bound parent run ID for validation,
+            # but cannot spend the parent's run-scoped grants.
+            if (
+                context.origin == "subagent"
+                and context.shared_session_id
+                and rule.get("effect") == Effect.ALLOW
+            ):
+                return False
             return bool(value and context.run_id and value == context.run_id and resource_matches)
         if kind == "routine":
             return bool(

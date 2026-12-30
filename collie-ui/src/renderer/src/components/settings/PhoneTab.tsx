@@ -165,13 +165,13 @@ export default function PhoneTab({ onNotice }: Props): React.JSX.Element {
             <ol className="list-decimal space-y-2 pl-5">
               <li>
                 Open{' '}
-                <button
+                {window.account?.authenticatedPilot ? '@BotFather' : <button
                   type="button"
                   className="inline-flex items-center gap-1 underline"
                   onClick={() => void window.collie?.openExternal('https://t.me/BotFather')}
                 >
                   @BotFather <ExternalLink size={12} />
-                </button>{' '}
+                </button>}{' '}
                 in Telegram.
               </li>
               <li>

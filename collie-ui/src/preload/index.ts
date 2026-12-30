@@ -25,6 +25,7 @@ export interface FailedUpdateInfo {
 }
 
 export interface UpdateStatus {
+  preview?: boolean
   phase: UpdatePhase
   currentVersion: string
   availableVersion?: string
@@ -85,6 +86,8 @@ const api = {
       void ipcRenderer.invoke('collie:desktop-ready', false).catch(() => undefined)
     }
   },
+  engineState: (): Promise<import('../shared/engine').EngineState> =>
+    ipcRenderer.invoke('collie:engine-state'),
   coreState: (): Promise<{ state: string; port: number; token: string; error: string }> =>
     ipcRenderer.invoke('collie:core-state'),
   // #122: renderer -> main -> core command relay. The renderer builds a
@@ -179,10 +182,20 @@ const api = {
 }
 
 const accountApi = {
+  // Display hint only. Main independently enforces the preview restrictions.
+  isolatedPreview: process.argv.includes('--collie-isolated-preview'),
+  authenticatedPilot: process.argv.includes('--collie-authenticated-pilot'),
   inferenceStatus: (): Promise<{ configured: boolean; available: boolean; signedIn: boolean; remaining: number; limit: number; resetsAt: string | null; message: string }> =>
     ipcRenderer.invoke('account:inference-status'),
   useInference: (): Promise<{ configured: boolean; error?: string }> =>
     ipcRenderer.invoke('account:use-inference'),
+  desktopAccess: (): Promise<boolean> => ipcRenderer.invoke('account:desktop-access'),
+  onDesktopAccessChanged: (callback: (allowed: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, allowed: boolean): void => callback(allowed)
+    ipcRenderer.on('account:desktop-access-changed', listener)
+    return () => ipcRenderer.removeListener('account:desktop-access-changed', listener)
+  },
+  cancelSignIn: (): Promise<void> => ipcRenderer.invoke('account:cancel-sign-in'),
   startSignIn: (): Promise<AccountState> => ipcRenderer.invoke('account:start-sign-in'),
   getState: (): Promise<AccountState> => ipcRenderer.invoke('account:get-state'),
   signOut: (): Promise<AccountState> => ipcRenderer.invoke('account:sign-out'),

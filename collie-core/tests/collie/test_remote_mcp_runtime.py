@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 from mcp import types
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.config.schema import MCPServerConfig
 
+from collie_core.connectors import policy
 from collie_core.connectors.manager import ConnectorManager
 from collie_core.connectors.models import (
     ConnectorAuthStrategy,
@@ -19,9 +22,7 @@ from collie_core.connectors.models import (
     ProbeResult,
 )
 from collie_core.db import CollieDB
-from nanobot.agent.tools.mcp import connect_mcp_servers
-from nanobot.agent.tools.registry import ToolRegistry
-from nanobot.config.schema import MCPServerConfig
+from collie_core.engine.connectors import ConnectorLifecycle
 
 
 def _installed(endpoint: str, transport: ConnectorTransport) -> InstalledConnectorDefinition:
@@ -116,13 +117,26 @@ async def test_custom_manager_connection_attaches_and_executes_selected_account(
         sessions[endpoint] = session
         yield session
 
-    monkeypatch.setattr("nanobot.agent.tools.mcp._probe_http_url", lambda _url: _async_true())
+    def authority(account, name):
+        row = db.get_connector_tool(account, name)
+        schema = {"type": "object", "properties": {"item": {"type": "string"}}}
+        return policy.ConnectorToolAuthority(
+            True,
+            bool(row["enabled"]),
+            policy.connector_tool_schema_hash(schema),
+            "change",
+            "important",
+            policy.connector_tool_material_hash(name, schema, "Look up an item", {}, "change"),
+        )
+
+    monkeypatch.setattr(policy, "current_connector_tool_authority", authority)
     monkeypatch.setattr("collie_core.connectors.remote.remote_mcp_session", fake_session)
     registry = ToolRegistry()
     configs = {name: MCPServerConfig.model_validate(value) for name, value in config.items()}
-    stacks = await connect_mcp_servers(configs, registry)
+    lifecycle = ConnectorLifecycle(registry, manager.credentials)
+    assert (await lifecycle.reload(config))["ok"]
     try:
-        assert set(stacks) == set(configs)
+        assert set(lifecycle.connections) == set(configs)
         tool = registry.get(f"mcp_{server_name}_lookup")
         assert tool is not None
         assert tool.read_only is False
@@ -138,10 +152,5 @@ async def test_custom_manager_connection_attaches_and_executes_selected_account(
         assert f"{other_cfg.url}:other" in await other_tool.execute(item="other")
         assert sessions[cfg.url].calls == [("lookup", {"item": "chosen"})]
     finally:
-        for stack in stacks.values():
-            await stack.aclose()
+        await lifecycle.aclose()
     db.close()
-
-
-async def _async_true() -> bool:
-    return True

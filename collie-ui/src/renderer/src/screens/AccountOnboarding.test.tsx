@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,15 +11,26 @@ let root: Root
 let container: HTMLDivElement
 const signedOut = { signedIn: false, email: null, expiresAt: null, access: 'unknown' as const }
 const signedIn = { ...signedOut, signedIn: true, email: 'test@example.com' }
-const getState = vi.fn()
+const desktopAccess = vi.fn()
+const cancelSignIn = vi.fn()
+let notify: (allowed: boolean) => void
 const startSignIn = vi.fn()
 
 beforeEach(() => {
   ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
-  getState.mockReset().mockResolvedValue(signedOut)
+  desktopAccess.mockReset().mockResolvedValue(false)
+  cancelSignIn.mockReset()
   startSignIn.mockReset().mockResolvedValue(signedIn)
-  Object.defineProperty(window, 'account', { configurable: true, value: { getState, startSignIn } })
+  vi.stubGlobal('account', {
+    desktopAccess,
+    startSignIn,
+    cancelSignIn,
+    onDesktopAccessChanged: (callback: typeof notify) => {
+      notify = callback
+      return vi.fn()
+    }
+  })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -27,6 +39,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -40,73 +53,88 @@ async function click(label: string): Promise<void> {
   await act(async () => button!.click())
 }
 
-describe('optional account onboarding', () => {
-  it('puts the account choice before models and remembers guest use across mounts', async () => {
+describe('required account onboarding', () => {
+  it('identifies the isolated preview without reading a session or offering production links', async () => {
+    vi.stubGlobal('account', { isolatedPreview: true, desktopAccess, startSignIn })
+    desktopAccess.mockResolvedValue(true)
     await render()
-    expect(container.textContent).toContain('Sign in or create an account')
+    expect(container.textContent).toContain('Collie Next Preview')
     expect(container.textContent).not.toContain('Choose your model')
-    await click('Continue as a guest')
-    expect(container.textContent).toContain('Choose your model')
-    expect(startSignIn).not.toHaveBeenCalled()
-    await act(async () => root.unmount())
-    root = createRoot(container)
-    getState.mockClear()
-    await render()
-    expect(container.textContent).toContain('Choose your model')
-    expect(getState).not.toHaveBeenCalled()
-  })
-
-  it('skips the account choice for an existing session', async () => {
-    getState.mockResolvedValue(signedIn)
-    await render()
-    expect(container.textContent).toContain('Choose your model')
+    expect(container.querySelector('button, a')).toBeNull()
+    expect(desktopAccess).not.toHaveBeenCalled()
     expect(startSignIn).not.toHaveBeenCalled()
   })
 
-  it('uses browser sign-in and advances only when signed in', async () => {
-    startSignIn.mockResolvedValueOnce(signedOut)
+  it('still requires a verified desktop grant in the opt-in pilot', async () => {
+    vi.stubGlobal('account', { ...window.account, authenticatedPilot: true })
+    await render()
+    expect(container.textContent).toContain('Collie Next Pilot')
+    await click('Sign in or create an account')
+    expect(startSignIn).toHaveBeenCalledOnce()
+    expect(container.textContent).not.toContain('Choose your model')
+    act(() => notify(true))
+    expect(container.textContent).toContain('Choose your model')
+    act(() => notify(false))
+    expect(container.textContent).not.toContain('Choose your model')
+  })
+
+  it('keeps the sign-in label readable against the shared amber palette', async () => {
+    await render()
+    const button = container.querySelector('button')!
+    expect(button.style.color).toBe('var(--collie-btn-primary-text)')
+    const css = readFileSync('src/renderer/src/styles/globals.css', 'utf8')
+    const luminance = (token: string): number => {
+      const hex = css.match(new RegExp('--collie-' + token + ': #([0-9a-f]{6});', 'i'))![1]
+      return [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
+        const channel = parseInt(hex.slice(index * 2, index * 2 + 2), 16) / 255
+        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        return sum + weight * linear
+      }, 0)
+    }
+    for (const background of ['amber', 'btn-primary-hover']) {
+      const ratio = (luminance(background) + 0.05) / (luminance('btn-primary-text') + 0.05)
+      expect(ratio).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('opens for an existing desktop session without browser sign-in', async () => {
+    desktopAccess.mockResolvedValue(true)
+    await render()
+    expect(container.textContent).toContain('Choose your model')
+    expect(startSignIn).not.toHaveBeenCalled()
+  })
+
+  it('allows callback retry without mounting the app until main grants access', async () => {
+    startSignIn.mockRejectedValueOnce(new Error('The sign-in link expired.'))
     await render()
     await click('Sign in or create an account')
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Sign-in didn't finish")
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('expired')
     expect(container.textContent).not.toContain('Choose your model')
     await click('Sign in or create an account')
-    expect(container.textContent).toContain('Choose your model')
-    expect(startSignIn).toHaveBeenCalledTimes(2)
-  })
-
-  it('allows guest use after account lookup and sign-in errors', async () => {
-    getState.mockRejectedValue(new Error('offline'))
-    startSignIn.mockRejectedValue(new Error('cancelled'))
-    await render()
-    await click('Sign in or create an account')
-    expect(container.querySelector('[role="alert"]')).not.toBeNull()
-    await click('Continue as a guest')
+    expect(container.textContent).not.toContain('Choose your model')
+    await act(async () => notify(true))
     expect(container.textContent).toContain('Choose your model')
   })
 
-  it('allows guest use while sign-in is pending and ignores its late result', async () => {
-    let finish!: (state: typeof signedIn) => void
-    startSignIn.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+  it('allows cancellation while waiting for the browser', async () => {
+    let cancel!: (error: Error) => void
+    startSignIn.mockReturnValue(new Promise((_resolve, reject) => { cancel = reject }))
+    cancelSignIn.mockImplementation(async () => cancel(new Error('Sign-in was closed.')))
     await render()
+    expect(container.textContent).toContain('heycollie.com')
     await click('Sign in or create an account')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('inbox on this computer')
     expect(container.querySelector('button')?.disabled).toBe(true)
-    await click('Continue as a guest')
-    await act(async () => finish(signedIn))
-    expect(container.textContent).toBe('Choose your model')
+    await click('Cancel sign-in')
+    expect(cancelSignIn).toHaveBeenCalledOnce()
+    expect(container.querySelector('button')?.disabled).toBe(false)
+    expect(container.textContent).not.toContain('Choose your model')
   })
 
-  it('does not block guests when account lookup never finishes', async () => {
-    getState.mockReturnValue(new Promise(() => {}))
+  it('stays at sign-in if the account check fails', async () => {
+    desktopAccess.mockRejectedValue(new Error('offline'))
     await render()
-    await click('Continue as a guest')
-    expect(container.textContent).toContain('Choose your model')
-  })
-
-  it('continues when local preference storage is unavailable', async () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
-    await render()
-    await click('Continue as a guest')
-    expect(container.textContent).toContain('Choose your model')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('could not check')
+    expect(container.textContent).not.toContain('Choose your model')
   })
 })

@@ -6,6 +6,16 @@ on:
       - collie-ui/electron-builder.yml
       - collie-ui/build/**
       - collie-ui/scripts/stage-core.cjs
+      - collie-ui/scripts/smoke-packaged-core.cjs
+      - collie-ui/scripts/test-windows-install.ps1
+      - collie-ui/scripts/package.cjs
+      - collie-ui/scripts/release-check.cjs
+      - collie-core/pyproject.toml
+      - collie-core/hatch_build.py
+      - tools/build_upstream*
+      - tools/smoke_desktop_turn.py
+      - tools/test_nanobot_release_upgrade.py
+      - tools/nanobot-candidate.txt
       - collie-ui/scripts/electron-builder-before-pack.cjs
       - collie-ui/scripts/build-provenance.cjs
       # Main-process/preload changes are the riskiest for packaging and the
@@ -57,22 +67,44 @@ jobs:
 
       - name: Build renderer and main process
         working-directory: collie-ui
+        # Public account client configuration also used by release.yml.
+        env:
+          COLLIE_SUPABASE_URL: https://uavxtllbzwygytbkrpwd.supabase.co
+          COLLIE_SUPABASE_ANON_KEY: sb_publishable_S9I3uB67XI93xhJ3OKM6Rw_Ejyc6aci
         run: npm run build
 
       - name: Create core virtual environment (staging source for the bundle)
         working-directory: collie-core
         run: |
+          if ((Test-Path nanobot) -or (Test-Path nanobot.py)) { throw "Vendored engine shadows upstream" }
           python -m venv .venv
-          .venv\Scripts\python -m pip install --upgrade pip
-          .venv\Scripts\python -m pip install -e .
+          .venv\Scripts\python -I ../tools/build_upstream.py --install --production
 
       - name: Stage bundled Python core and MCP runtime
         working-directory: collie-ui
         run: npm run stage:core
 
-      - name: Build NSIS installer (assisted wizard)
+      - name: Build one-click NSIS installer
         working-directory: collie-ui
         run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Verify packaged engine and authenticated startup
+        working-directory: collie-ui
+        run: npm run smoke:packaged-core
+
+      - name: Exercise silent install, update, uninstall and reinstall
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          COLLIE_RUNNER: ${{ runner.environment }}
+        run: ./collie-ui/scripts/test-windows-install.ps1
+
+      - name: Rehearse upgrade from published alpha 7.8
+        shell: bash
+        run: |
+          git fetch --depth=1 origin refs/tags/v0.1.0-alpha.7.8:refs/tags/v0.1.0-alpha.7.8
+          test "$(git rev-parse 'v0.1.0-alpha.7.8^{commit}')" = f4e553e238fbc3a5bb7c0815ee246296b91d0175
+          collie-ui/dist/win-unpacked/resources/collie-core/python/python.exe -I -B tools/test_nanobot_release_upgrade.py
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

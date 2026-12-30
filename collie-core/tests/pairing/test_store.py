@@ -1,7 +1,35 @@
 import pytest
-
 from nanobot.pairing import __all__ as pairing_all
 from nanobot.pairing import store
+
+from collie_core.engine.outbound import (
+    PAIRING_CODE_META_KEY,
+    MessageBus,
+    OutboundMessage,
+    format_pairing_reply,
+    load_channel_class,
+)
+
+
+@pytest.mark.parametrize(
+    "name, function",
+    [
+        ("nanobot.pairing.store", "generate_code"),
+        ("nanobot.channels.base", "_send_pairing_reply"),
+    ],
+)
+def test_pairing_diagnostics_hide_code(name, function):
+    from collie_core.temporary_chat import redact_temporary_logs
+
+    record = dict(
+        name=name,
+        function=function,
+        message="private-token",
+        extra={"code": "private-token"},
+        exception=Exception("private-token"),
+    )
+    redact_temporary_logs(record)
+    assert "private-token" not in repr(record)
 
 
 def test_all_exports_are_importable():
@@ -44,11 +72,36 @@ class TestGenerateCode:
 
 class TestFormatPairingReply:
     def test_points_user_to_settings_phone(self) -> None:
-        reply = store.format_pairing_reply("ABCD-EFGH")
+        reply = format_pairing_reply("ABCD-EFGH")
 
         assert "ABCD-EFGH" in reply
         assert "Settings → Phone" in reply
         assert "/pairing" not in reply  # Collie has no slash commands
+
+    async def test_telegram_sends_desktop_instructions_for_unknown_dm(self, monkeypatch):
+        from nanobot.channels import registry
+
+        sent = []
+
+        async def capture(self, msg):
+            sent.append(msg)
+
+        # Exercise the actual upstream DM and pairing path without opening a bot.
+        monkeypatch.setattr(registry.load_channel_class("telegram"), "send", capture)
+        channel = load_channel_class("telegram")({"enabled": True}, MessageBus())
+        accepted = await channel._handle_message("123", "123", "hello", is_dm=True)
+        assert not accepted
+        assert len(sent) == 1
+        (pending,) = store.list_pending()
+        assert pending["delivery_status"] == "sent"
+        assert sent[0].metadata[PAIRING_CODE_META_KEY] == pending["code"]
+        assert sent[0].content == format_pairing_reply(pending["code"], sender_id="123")
+        assert "sender ID 123" in sent[0].content
+        assert sent[0].chat_id == "123"
+        assert not store.is_approved("telegram", "123")
+        normal = OutboundMessage("telegram", "123", "ordinary reply")
+        await channel.send(normal)
+        assert sent[-1] is normal
 
 
 class TestApproveDeny:

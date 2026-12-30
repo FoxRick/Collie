@@ -29,6 +29,12 @@ export default function ComputerPanel({ conversationId }: { conversationId: stri
     setText(''); setMessage(''); setBusy(false); setDesktop(false); setCoordinates(''); setForeground(false)
   }, [conversationId])
   if (!conversationId) return null
+  if (!navigator.platform.startsWith('Win')) {
+    return <section className="control-preview" aria-label="Computer control" style={{ padding: '8px 16px' }}>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Computer · local preview</button>
+      {expanded && <p>Computer control is currently available only on Windows.</p>}
+    </section>
+  }
   const action = async (operation: string, screenshot = false, expand = false): Promise<void> => {
     const current = ++generation.current
     setBusy(true); setMessage('')
@@ -63,10 +69,10 @@ export default function ComputerPanel({ conversationId }: { conversationId: stri
       if (current === generation.current) setMessage(cause instanceof Error ? cause.message : 'Computer control could not finish.')
     } finally { if (current === generation.current) setBusy(false) }
   }
-  return <section aria-label="Computer control" style={{ padding: '8px 16px', maxHeight: 360, overflow: 'auto', flexShrink: 0 }}>
-    <button onClick={() => { setExpanded(!expanded); if (!expanded) void action('status') }}>Computer · local preview</button>
+  return <section className="control-preview" aria-label="Computer control" style={{ padding: '8px 16px', maxHeight: 360, overflow: 'auto', flexShrink: 0 }}>
+    <button type="button" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded) void action('status') }}>Computer · local preview</button>
     {expanded && <div>
-      <p>Windows accessibility runs locally. Every action asks permission. Select the exact app; use Stop / take over before working in it yourself. Never enter secrets.</p>
+      <p>Choose Find open windows, then select the app you want Collie to use. Choose Stop / take over before using it yourself. Never enter passwords here.</p>
       <button onClick={() => void action('stop')}>Stop / take over</button>
       <button disabled={busy} onClick={() => void action('status')}>Show controlled target</button>
       <fieldset disabled={busy}>

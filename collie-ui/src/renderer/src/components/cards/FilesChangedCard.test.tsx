@@ -36,6 +36,14 @@ afterEach(() => {
 })
 
 describe('FilesChangedCard', () => {
+  it('shows the file status without empty line counts', () => {
+    const container = render(<FilesChangedCard data={{
+      files: [{ path: 'note.txt', status: 'added', additions: 0, deletions: 0 }]
+    }} />)
+    expect(container.textContent).toContain('Added')
+    expect(container.textContent).not.toMatch(/[+-]0/)
+  })
+
   it('renders the explicit summary and each reported file in a collapsible card', () => {
     const container = render(<FilesChangedCard data={{
       files: [

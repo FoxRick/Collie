@@ -360,6 +360,15 @@ Rollback disables new shared work while preserving read/export/archive recovery;
 do not roll back by dropping data tables. Never disable authorization to recover
 availability. Preserve local-only behavior throughout rollout.
 
+Before enabling sharing, verify the four September 9 collaboration migrations
+in timestamp order on the same project used by the desktop. Check that
+`public.collaboration_command(p_command text, p_payload jsonb)` is exposed
+to authenticated users only and test enrollment and bootstrap through the
+Data API with an approved pilot account. A missing function in the schema
+cache can also indicate a stale cache or mismatched arguments. Verify the
+signature and project before refreshing the cache. While unavailable, the
+desktop offers retry and local chat or shows an already bound cached workspace.
+
 ## Documentation and release responsibilities
 
 The monorepo owns core, desktop and proposed Supabase collaboration definitions.

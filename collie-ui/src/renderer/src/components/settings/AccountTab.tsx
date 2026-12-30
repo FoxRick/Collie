@@ -35,9 +35,7 @@ const ACCESS_COPY: Record<AccountState['access'], { title: string; detail: strin
 }
 
 /**
- * Collie account card (account-system-spec.md §6): sign in via the system
- * browser (PKCE + localhost callback handled in the main process), show the
- * signed-in email, early-access status, and sign out. Below that, the
+ * Shows the signed-in email, early-access status, and sign-out action. The
  * opt-in cloud backup (account-cloud-sync.md): each computer keeps one
  * snapshot online, and restoring from another computer is always an
  * explicit choice. Sessions and snapshot contents never reach the
@@ -60,6 +58,7 @@ export default function AccountTab(): React.JSX.Element {
   useEffect(() => {
     if (typeof window.account?.getState !== 'function') return
     void window.account.getState().then(setState).catch(() => undefined)
+    if (window.account.authenticatedPilot) return
     void window.account.syncStatus().then(setSync).catch(() => undefined)
   }, [])
 
@@ -75,36 +74,12 @@ export default function AccountTab(): React.JSX.Element {
     if (state.signedIn && sync?.enabled) refreshSnapshots()
   }, [state.signedIn, sync?.enabled])
 
-  const handleSignIn = (): void => {
-    if (typeof window.account?.startSignIn !== 'function') return
-    setBusy(true)
-    setError('')
-    void window.account
-      .startSignIn()
-      .then((next) => {
-        setState(next)
-        return window.account.syncStatus().then(setSync)
-      })
-      .catch((signInError) =>
-        setError(
-          signInError instanceof Error
-            ? signInError.message
-            : "Sign-in didn't finish. Please try again."
-        )
-      )
-      .finally(() => setBusy(false))
-  }
-
   const handleSignOut = (): void => {
     if (typeof window.account?.signOut !== 'function') return
     setBusy(true)
     setError('')
     void window.account
       .signOut()
-      .then((next) => {
-        setState(next)
-        return window.account.syncStatus().then(setSync)
-      })
       .catch((signOutError) =>
         setError(
           signOutError instanceof Error
@@ -212,7 +187,9 @@ export default function AccountTab(): React.JSX.Element {
           )}
 
 
-          <div style={{ marginTop: 12 }}>
+          {window.account?.authenticatedPilot ? (
+            <p className="settings-lead">Cloud backup and sharing are disabled for this pilot.</p>
+          ) : <div style={{ marginTop: 12 }}>
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
@@ -227,7 +204,7 @@ export default function AccountTab(): React.JSX.Element {
               About Me, and personality — to your account. Chats, files, and
               keys are never uploaded, and you can turn this off anytime.
             </p>
-          </div>
+          </div>}
 
           {sync?.enabled && (
             <div style={{ marginTop: 10 }}>
@@ -290,24 +267,7 @@ export default function AccountTab(): React.JSX.Element {
             <LogOut size={14} /> {ui("Sign out")}
           </button>
         </>
-      ) : (
-        <>
-          <p className="settings-lead">
-            One click with your email — a browser window opens, you tap the
-            link, and you're back. No password to remember. Your chats stay on
-            this computer. Don't have an account yet? This creates one and
-            holds your spot on the early-access list.
-          </p>
-          <button
-            type="button"
-            className="settings-button is-primary"
-            onClick={handleSignIn}
-            disabled={busy}
-          >
-            <LogIn size={14} /> {busy ? 'Opening your browser…' : 'Continue with email'}
-          </button>
-        </>
-      )}
+      ) : <p role="status">Checking your account…</p>}
       <p className="settings-lead">
         To count active installs, Collie sends a random install ID, app version,
         and operating system at launch and every four minutes while running,

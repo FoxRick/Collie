@@ -15,16 +15,16 @@ import websockets
 from loguru import logger
 
 from collie_core.db import CollieDB
+from collie_core.engine.file_access import (
+    file_access_turn,
+    live_local_file_scope,
+)
 from collie_core.ipc.server import CollieIPCServer
 from collie_core.ipc.thinking import phrase_for_state, thinking_state_for_tool
 from collie_core.permissions.broker import ApprovalBroker
 from collie_core.permissions.evaluator import PermissionEvaluator
 from collie_core.permissions.models import Effect, ExecutionContext, PermissionRequest, Risk
 from collie_core.permissions.store import PermissionStore
-from nanobot.security.workspace_access import (
-    clear_live_local_file_scope,
-    live_local_file_scope,
-)
 
 
 def _free_port() -> int:
@@ -67,6 +67,23 @@ async def _connect(srv: CollieIPCServer):
     ws = await websockets.connect(f"ws://127.0.0.1:{srv.port}")
     ready = json.loads(await ws.recv())
     assert ready["type"] == "ready"
+    assert ready["protocol"] == 1
+    from collie_core.engine.metadata import upstream_active
+
+    if upstream_active():
+        from importlib.metadata import version
+
+        assert ready["engine"] == {
+            "source": "upstream",
+            "version": version("nanobot-ai"),
+            "capabilities": ["temporary_chat", "skills", "subagents", "routines"],
+        }
+    else:
+        assert ready["engine"] == {
+            "source": "vendored",
+            "version": "0.2.2",
+            "capabilities": ["temporary_chat", "skills", "subagents"],
+        }
     assert "getting ready" in ready["phrase"]
     return ws
 
@@ -287,23 +304,22 @@ async def test_set_file_access_scope_applies_live_override(
 
     granted = tmp_path / "granted"
     granted.mkdir()
-    await _send(
-        ws,
-        type="set_file_access_scope",
-        id="2",
-        conversation_id=conv["id"],
-        file_access_scope={"mode": "chosen_folders", "roots": [str(granted)]},
-    )
-    data = (await _recv_until(ws, "ok"))["data"]
-    assert data["applied"] is True
-    assert data["file_access_scope"] == {
-        "mode": "chosen_folders",
-        "roots": [str(granted.resolve())],
-    }
-    try:
+    with file_access_turn(conv["id"], project_path=tmp_path):
+        await _send(
+            ws,
+            type="set_file_access_scope",
+            id="2",
+            conversation_id=conv["id"],
+            file_access_scope={"mode": "chosen_folders", "roots": [str(granted)]},
+        )
+        data = (await _recv_until(ws, "ok"))["data"]
+        assert data["applied"] is True
+        assert data["file_access_scope"] == {
+            "mode": "chosen_folders",
+            "roots": [str(granted.resolve())],
+        }
         assert live_local_file_scope(conv["id"]) == ((granted.resolve(),), False)
-    finally:
-        clear_live_local_file_scope(conv["id"])
+    assert live_local_file_scope(conv["id"]) is None
     await ws.close()
 
 
@@ -409,6 +425,9 @@ async def test_repeated_oauth_click_replaces_only_matching_generation(
             assert release[self.index].wait(2)
             return {"provider": self.provider, "signed_in": True}
 
+        async def validate(self, model: str) -> None:
+            assert model == collie_auth.CODEX_DEFAULT_MODEL
+
         def cancel(self) -> None:
             self.cancelled = True
 
@@ -482,6 +501,9 @@ async def test_cancel_oauth_discards_late_completion_and_provider_state(
             assert release.wait(2)
             return {"provider": self.provider, "signed_in": True}
 
+        async def validate(self, model: str) -> None:
+            assert model == collie_auth.CODEX_DEFAULT_MODEL
+
         def cancel(self) -> None:
             self.cancelled = True
 
@@ -494,21 +516,21 @@ async def test_cancel_oauth_discards_late_completion_and_provider_state(
 
     monkeypatch.setattr(collie_auth, "OAuthLoginAttempt", FakeAttempt)
 
-    await srv._cmd_oauth_login(connection, {"id": "login", "provider": "claude"})  # type: ignore[arg-type]
+    await srv._cmd_oauth_login(connection, {"id": "login", "provider": "chatgpt"})  # type: ignore[arg-type]
     await _wait_for_thread_event(started)
     cancelled = await srv._cmd_cancel_oauth(
         connection,  # type: ignore[arg-type]
-        {"provider": "claude", "generation": 1},
+        {"provider": "chatgpt", "generation": 1},
     )
     assert cancelled == {
         "cancelled": True,
-        "attempt_id": "claude:1",
+        "attempt_id": "chatgpt:1",
         "generation": 1,
     }
     release.set()
     await asyncio.sleep(0.05)
 
-    assert "claude" not in srv._oauth_attempts
+    assert "chatgpt" not in srv._oauth_attempts
     assert commits == []
     assert db.get_setting("provider.auth") == "api-key"
     assert db.get_setting("provider.name") == "deepseek"
@@ -516,6 +538,48 @@ async def test_cancel_oauth_discards_late_completion_and_provider_state(
         frame.get("id") == "login" and frame["type"] == "error" for frame in connection.frames
     )
     db.close()
+
+
+@pytest.mark.asyncio
+async def test_oauth_model_denial_preserves_existing_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collie_core.providers import auth as collie_auth
+
+    db = CollieDB(tmp_path / "collie.db")
+    db.upsert_provider("api-deepseek", name="deepseek", auth_type="api-key", is_default=True)
+    srv = CollieIPCServer(db)
+    connection = _RecordingConnection()
+
+    class DeniedAttempt:
+        cancelled = False
+
+        def __init__(self, provider: str) -> None:
+            assert provider == "chatgpt"
+
+        def run(self) -> dict[str, Any]:
+            return {"provider": "chatgpt", "signed_in": True}
+
+        async def validate(self, model: str) -> None:
+            assert model == collie_auth.CODEX_DEFAULT_MODEL
+            raise collie_auth.OAuthFlowError("ChatGPT denied model access.")
+
+        def discard(self) -> None:
+            pass
+
+    monkeypatch.setattr(collie_auth, "OAuthLoginAttempt", DeniedAttempt)
+    try:
+        with pytest.raises(ValueError, match="Claude with an API key"):
+            await srv._cmd_oauth_login(connection, {"id": "claude", "provider": "claude"})  # type: ignore[arg-type]
+        await srv._cmd_oauth_login(connection, {"id": "login", "provider": "chatgpt"})  # type: ignore[arg-type]
+        await asyncio.gather(*srv._oauth_worker_tasks)
+        assert connection.frames == [
+            {"type": "error", "id": "login", "message": "ChatGPT denied model access."}
+        ]
+        assert [item["id"] for item in db.list_providers()] == ["api-deepseek"]
+        assert db.default_provider()["id"] == "api-deepseek"
+    finally:
+        db.close()
 
 
 @pytest.mark.asyncio
@@ -729,8 +793,9 @@ async def test_custom_anthropic_endpoint_persists_runtime_fields(tmp_path: Path)
 async def test_title_summarizes_completed_exchange(tmp_path, question, answer):
     from types import SimpleNamespace
 
-    from collie_core.runtime import CollieRuntime
     from nanobot.providers.base import LLMResponse
+
+    from collie_core.runtime import CollieRuntime
 
     db = CollieDB(tmp_path / "titles.db")
     release = asyncio.Event()
@@ -933,8 +998,9 @@ async def test_provider_failure_is_not_a_successful_reply_or_title(tmp_path, wit
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from collie_core.runtime import CollieRuntime
     from nanobot.providers.base import LLMResponse
+
+    from collie_core.runtime import CollieRuntime
 
     db = CollieDB(tmp_path / "provider.db")
 

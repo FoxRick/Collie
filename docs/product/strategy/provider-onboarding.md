@@ -5,58 +5,47 @@
 
 ## Product position
 
-Collie is a free, local-first Windows desktop application. Users download the
-installer, connect an intelligence provider they already use, and optionally
-connect their own services. Collie does not require a separate Collie account
-to use the application.
+Collie is a free, local-first desktop application. The public website offers
+two entry points: download the installer or create a free Collie account.
 
-Collie must make three different kinds of account clear:
-
-- **Collie account:** not required.
+- **Collie account:** a verified email and valid session are required to use
+  the official desktop app.
 - **Model-provider account:** required only for the provider the user connects.
 - **Connected-service account:** required only for a service such as Gmail,
   Outlook, or Telegram.
 
-The marketing site may maintain a mailing list for early access, release
-announcements, feedback, and support. This is a contact and consent record,
-not an application identity system. Collect the minimum useful information:
-email, optional use case, clear consent, and a one-click unsubscribe route.
-
 ## Desktop account welcome
 
-Before model-provider setup on a new installation, offer **Sign in or create
-an account** using the same browser flow as Settings → Account, alongside
-**Continue as a guest**. An existing signed-in session skips this step.
-Remember either choice locally so restarting unfinished model setup does not
-repeat the account prompt. If local preferences cannot be saved, continuing
-still works for the current session.
+Open Collie, choose **Sign in or create an account**, and follow the email
+link in the browser on the same computer. Then return to Collie and connect a
+model if needed. A verified saved session skips the browser step. The same
+sign-in requirement applies to updates from versions with guest access.
 
-Account failures never block guest setup. Users with an already configured
-model, and users replaying model onboarding from Settings, go directly to
-their existing flow. Guests can sign in later in Settings → Account without
-replacing local data. Signing in does not enable cloud backup or restore a
-snapshot; those remain explicit choices in Settings.
+Collie checks secure storage before opening the browser and again before
+saving the session. On Linux, unlock GNOME Keyring or KWallet and retry.
+If the desktop session did not select a keyring, quit Collie and reopen
+it from the desktop. For a Linux launcher without desktop detection, pass
+`--password-store=gnome-libsecret` when the existing keyring is GNOME
+Keyring. Keep the existing keyring and its contents intact. Collie refuses
+basic text and unknown backends.
 
-The [account system specification](../../engineering/architecture/account-system-spec.md)
-supersedes the earlier email-only website identity decision above. A Collie
-account remains separate from model-provider credentials.
+Chats, settings, and model connections use the existing local profile after
+sign-in. Optional backup still uses the controls in Settings.
+
+See the [account system specification](../../engineering/architecture/account-system-spec.md)
+for session verification, renewal, and sign-out.
 
 ## Distribution
 
-- The public website is the friendly entry point and should lead with a
-  **Download for Windows** call to action once the release is public.
-- GitHub Releases are the canonical location for versioned installers,
-  checksums, release notes, and source code.
-- During the invited alpha, the website mailing list is the tester queue. Send
-  approved testers an onboarding email and download link; do not make them
-  create a Collie login.
+- The public website offers a download and a link to create an account.
+- GitHub Releases hosts public installers and checksums.
 
 ## Model-provider decisions
 
 | Provider | Access experience | Product decision |
 | --- | --- | --- |
 | OpenAI / ChatGPT | Browser sign-in | Keep as a primary card, subject to the provider-supported production flow. |
-| Anthropic / Claude | Browser sign-in | Keep as a primary card, subject to the provider-supported production flow. |
+| Anthropic / Claude | Claude Console API key | Offer a direct link to the API-key form. Existing Claude subscription connections must reconnect with an API key. |
 | GitHub Copilot | Browser sign-in with GitHub OAuth | Add as a primary provider after a registered GitHub OAuth app and subscription-entitlement testing. GitHub documents this model-access pattern through its Copilot SDK. |
 | Google Gemini | API key / Google AI Studio project | Add under API providers, not as a consumer browser-login card. A Google/Gemini consumer subscription is not equivalent to Gemini API access and billing. |
 | Perplexity | API key / Perplexity API portal | Add under API providers. Current official developer documentation is API-group and API-key based; no equivalent third-party consumer sign-in flow was identified. Collie can support Sonar as a web-grounded model and later its Agent API when the runtime supports the necessary transport. |
@@ -75,19 +64,20 @@ The first run should not expose base URLs, endpoint paths, protocols, headers,
 or raw model identifiers.
 
 1. Present three simple choices:
-   - **Sign in to a provider**: ChatGPT, Claude, GitHub Copilot.
-   - **Use an API key**: Gemini, Perplexity, OpenRouter, and other providers.
+   - **Sign in to a provider**: ChatGPT. GitHub Copilot is planned.
+   - **Use an API key**: Claude, Gemini, Perplexity, OpenRouter, and other providers.
    - **Use a local model**: Ollama or another local compatible server.
 2. For an API provider, the normal form has only:
    - provider picker (searchable),
    - API key field,
    - **Connect** button.
 3. On Connect, Collie fills the protocol, base URL, required headers, and a
-   sensible default model; saves the secret to OS-protected storage; then
-   validates the connection.
+   sensible default model; validates the connection, then finalizes the key in OS-protected storage.
 4. Where supported, query the provider's model-list endpoint using the user's
    key. Otherwise, make a small read-only test request to the recommended
-   model.
+   model. Claude setup tests a one-token Messages request so billing and model
+   access failures surface during setup. ChatGPT setup tests the selected default
+   Codex model before committing the sign-in.
 5. Show a human result, for example: **Connected - using Gemini Flash**. Let
    the user change models later rather than forcing a model choice before their
    first chat.
@@ -149,6 +139,8 @@ the catalogue, provider adapters, and validation flow are the immediate need.
    them.
 
 ## Sources checked
+
+- [Claude authentication policy](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
 
 - [models.dev repository and API](https://github.com/anomalyco/models.dev)
 - [GitHub Copilot OAuth setup](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth)

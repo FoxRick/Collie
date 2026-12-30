@@ -28,7 +28,6 @@ function dependencies(overrides: Partial<BootProbeDependencies> = {}): {
       injectSecrets: vi.fn().mockResolvedValue(0),
       configure: vi.fn().mockResolvedValue({ configured: true }),
       wakeMessengers: vi.fn().mockResolvedValue(undefined),
-      isConnected: () => true,
       applyState: (state) => states.push(state),
       ...overrides
     }
@@ -82,6 +81,18 @@ describe('BootProbeController', () => {
 
     expect(injectSecrets).toHaveBeenCalledOnce()
     expect(configure).toHaveBeenCalledOnce()
+  })
+
+  it('retries a failed stored-secret count without losing an existing profile', async () => {
+    vi.useFakeTimers()
+    const injectSecrets = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(1)
+    const { deps, states } = dependencies({ injectSecrets })
+    const controller = new BootProbeController(deps, { maximumAttempts: 2 })
+    const active = controller.requestProbe()
+    await vi.advanceTimersByTimeAsync(1000)
+    await active
+    expect(injectSecrets).toHaveBeenCalledTimes(2)
+    expect(states).toEqual([{ screen: 'app' }])
   })
 
   it('invalidates stale generation results and applies only the latest state', async () => {

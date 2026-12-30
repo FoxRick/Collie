@@ -6,11 +6,15 @@ import json
 from typing import Any
 
 from collie_core.db import CollieDB
+from collie_core.engine.tool_api import (
+    RuntimeContextBlock,
+    Tool,
+    ToolResult,
+    current_request_context,
+    tool_parameters,
+)
 from collie_core.permissions.models import PermissionRequest, Risk, Scope
 from collie_core.plans.models import validate_plan
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
-from nanobot.agent.tools.context import current_request_context
-from nanobot.runtime_context import RuntimeContextBlock
 
 __all__ = ["PresentPlanTool", "bind_plans_db"]
 

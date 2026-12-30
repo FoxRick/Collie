@@ -7,8 +7,9 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
+from nanobot.agent.tools.web import _validate_url
 
-from nanobot.agent.tools.web import WebFetchTool, _validate_url
+from collie_core.engine.web_tools import WebFetchTool
 
 
 def _fake_resolve_public(hostname, port, family=0, type_=0):
@@ -17,53 +18,19 @@ def _fake_resolve_public(hostname, port, family=0, type_=0):
     return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
 
 
-class FakeResponse:
-    status_code = 200
-    url = "https://example.com/page"
-    text = "<html><head><title>T</title></head><body><p>ok</p></body></html>"
-    headers = {"content-type": "text/html"}
-
-    def raise_for_status(self):
-        pass
-
-    def json(self):
-        return {}
-
-
-class FakeStreamResponse:
-    headers = {"content-type": "text/html"}
-    url = "https://example.com/page"
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-
-class FakeClient:
-    def __init__(self, *a, **kw):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    def stream(self, method, url, **kw):
-        return FakeStreamResponse()
-
-    async def get(self, url, **kw):
-        return FakeResponse()
-
-
 @contextmanager
 def _patched_web_fetch():
+    import httpx
+
+    async def respond(self, request):
+        return httpx.Response(
+            200, text="fixture article", headers={"content-type": "text/plain"}, request=request
+        )
+
     with (
         patch("nanobot.security.network.socket.getaddrinfo", _fake_resolve_public),
-        patch("nanobot.agent.tools.web.httpx.AsyncClient", FakeClient),
-        patch("nanobot.agent.tools.web._pinned_dns_transport", lambda: object()),
+        patch("httpx.AsyncHTTPTransport.handle_async_request", respond),
+        patch("collie_core.engine.web_tools.httpx_env_proxy_mounts", return_value={}),
     ):
         yield
 
