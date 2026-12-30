@@ -97,10 +97,14 @@ async def test_admission(source, monkeypatch):
     monkeypatch.setenv("COLLIE_BRANCHING", "1")
     with pytest.raises(ValueError):
         await server._cmd_branch_conversation(None, dict(frame, origin="desktop"))
-    server._admitting.add(cid)
-    with pytest.raises(ValueError):
+    server._deleting_conversations.add(cid)
+    with pytest.raises(ValueError, match="Finish the current work"):
         await server._cmd_branch_conversation(None, frame)
-    server._admitting.clear()
+    server._deleting_conversations.clear()
+    server._clearing_data = True
+    with pytest.raises(ValueError, match="clearing your data"):
+        await server._cmd_branch_conversation(None, frame)
+    server._clearing_data = False
     with pytest.raises(ValueError, match="requires approval"):
         await server._cmd_branch_conversation(None, frame)
     assert len(db.list_conversations()) == 1
