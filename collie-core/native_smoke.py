@@ -39,15 +39,20 @@ async def main() -> None:
             editor = user.FindWindowExW(target["hwnd"], 0, "Edit", None)
             if not editor or user.SendMessageW(editor, 14, 0, 0):
                 raise RuntimeError("Expected an empty disposable editor")
+            failed = []
             for operation in ("observe", "focus", "type"):
                 print("Testing", operation, flush=True)
-                await adapter.call(
-                    {
-                        "operation": operation,
-                        "target": target,
-                        "text": "Collie test\r\n" * 300,
-                    }
-                )
+                try:
+                    await adapter.call(
+                        {
+                            "operation": operation,
+                            "target": target,
+                            "text": "Collie test\r\n" * 300,
+                        }
+                    )
+                except ValueError:
+                    failed.append(operation)
+                    print("Failed", operation, flush=True)
             if user.SendMessageW(editor, 14, 0, 0) < 3000:  # WM_GETTEXTLENGTH
                 raise RuntimeError("Editor did not receive the test text")
             target = await own_editor()
@@ -62,6 +67,8 @@ async def main() -> None:
             )
             if user.SendMessageW(editor, 206, 0, 0) == before:
                 raise RuntimeError("Scroll did not change the first visible line")
+            if failed:
+                raise RuntimeError(f"Failed actions: {failed}")
         finally:
             if app.poll() is None:
                 app.terminate()

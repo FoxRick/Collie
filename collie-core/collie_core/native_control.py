@@ -51,8 +51,10 @@ $e = $edits.Item(0)
 if ($e.Current.IsPassword -or !$e.Current.IsEnabled) { throw 'This editor is unavailable.' }
 switch ($q.operation) {
  'observe' { }
- 'focus' { $e.SetFocus() }
- 'click' { $e.SetFocus() } # semantic editor focus; no coordinate click
+ { $_ -in @('focus','click') } {
+   if (!$e.Current.HasKeyboardFocus) { $e.SetFocus() }
+   if (!$e.Current.HasKeyboardFocus) { throw 'Editor focus unavailable.' }
+ }
  'type' {
    $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
    if ($v.Current.IsReadOnly) { throw 'This editor is read-only.' }
